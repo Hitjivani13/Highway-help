@@ -20,6 +20,30 @@ service cloud.firestore {
           .data.online == true;
     }
 
+    function isCoarseCoordinate(coarse, exact) {
+      return coarse is number
+        && coarse * 100 == int(coarse * 100)
+        && (coarse - exact >= 0.001 || exact - coarse >= 0.001)
+        && (coarse - exact <= 0.011 || exact - coarse <= 0.011);
+    }
+
+    function isCoarseLocation(coarse, exact) {
+      return coarse is latlng
+        && exact is latlng
+        && isCoarseCoordinate(coarse.latitude(), exact.latitude())
+        && isCoarseCoordinate(coarse.longitude(), exact.longitude());
+    }
+
+    function isAcceptedMechanic(data) {
+      return signedIn()
+        && data.acceptedMechanicId == request.auth.uid
+        && data.status in ['accepted', 'arrived', 'working', 'completed']
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.role == 'mechanic'
+        && get(/databases/$(database)/documents/mechanics/$(request.auth.uid))
+          .data.approvalStatus == 'approved';
+    }
+
     match /users/{userId} {
       allow read: if isAdmin()
         || (signedIn() && request.auth.uid == userId);
@@ -102,12 +126,12 @@ service cloud.firestore {
           && getAfter(
             /databases/$(database)/documents/mechanic_requests/$(requestId)
           ).data.vehicleType == request.resource.data.vehicleType
-          && getAfter(
-            /databases/$(database)/documents/mechanic_requests/$(requestId)
-          ).data.location == request.resource.data.location
-          && getAfter(
-            /databases/$(database)/documents/mechanic_requests/$(requestId)
-          ).data.locationLabel == request.resource.data.locationLabel
+          && isCoarseLocation(
+            getAfter(
+              /databases/$(database)/documents/mechanic_requests/$(requestId)
+            ).data.location,
+            request.resource.data.location
+          )
           && getAfter(
             /databases/$(database)/documents/mechanic_requests/$(requestId)
           ).data.createdAt == request.time
@@ -146,12 +170,37 @@ service cloud.firestore {
           && request.resource.data.updatedAt == request.time;
       }
 
+      function canAcceptOffer() {
+        return isOwner()
+          && resource.data.status == 'requested'
+          && request.resource.data.customerId == resource.data.customerId
+          && request.resource.data.status == 'accepted'
+          && request.resource.data.acceptedMechanicId is string
+          && exists(
+            /databases/$(database)/documents/requests/$(requestId)/offers/$(request.resource.data.acceptedMechanicId)
+          )
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'acceptedMechanicId', 'acceptedAt', 'updatedAt'])
+          && request.resource.data.acceptedAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          )
+          && getAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          ).data.status == 'accepted';
+      }
+
       allow get: if isAdmin()
         || !exists(/databases/$(database)/documents/requests/$(requestId))
-        || isOwner();
-      allow list: if isAdmin() || isOwner();
+        || isOwner()
+        || isAcceptedMechanic(resource.data);
+      allow list: if isAdmin() || isOwner() || isAcceptedMechanic(resource.data);
       allow create: if validCreate();
-      allow update: if isAdmin() || canCancel() || canAttachPrivatePhoto();
+      allow update: if isAdmin()
+        || canCancel()
+        || canAttachPrivatePhoto()
+        || canAcceptOffer();
       allow delete: if false;
     }
 
@@ -170,20 +219,34 @@ service cloud.firestore {
           && parentRequestAfter().data.customerId == request.auth.uid
           && parentRequestAfter().data.status == 'requested'
           && request.resource.data.keys().hasOnly([
-            'problem', 'vehicleType', 'location', 'locationLabel',
-            'createdAt', 'status'
+            'problem', 'vehicleType', 'location', 'createdAt', 'status',
+            'projectionVersion'
           ])
+          && request.resource.data.projectionVersion == 2
           && request.resource.data.problem
             == parentRequestAfter().data.problem
           && request.resource.data.vehicleType
             == parentRequestAfter().data.vehicleType
-          && request.resource.data.location
-            == parentRequestAfter().data.location
-          && request.resource.data.locationLabel
-            == parentRequestAfter().data.locationLabel
+          && isCoarseLocation(
+            request.resource.data.location,
+            parentRequestAfter().data.location
+          )
           && request.resource.data.createdAt
             == parentRequestAfter().data.createdAt
           && request.resource.data.status == 'requested';
+      }
+
+      function safeProjectionForMechanic() {
+        return resource.data.keys().hasAll([
+            'problem', 'vehicleType', 'location', 'createdAt', 'status',
+            'projectionVersion'
+          ])
+          && resource.data.projectionVersion == 2
+          && resource.data.keys().hasOnly([
+            'problem', 'vehicleType', 'location', 'createdAt', 'status',
+            'projectionVersion'
+          ])
+          && resource.data.location is latlng;
       }
 
       function ownerCancelsProjection() {
@@ -199,21 +262,39 @@ service cloud.firestore {
           ).data.status == 'cancelled';
       }
 
+      function ownerAcceptsProjection() {
+        return signedIn()
+          && existsAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          )
+          && getAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.customerId == request.auth.uid
+          && getAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.status == 'accepted';
+      }
+
       allow get: if signedIn()
         && (!exists(/databases/$(database)/documents/requests/$(requestId))
           || get(
             /databases/$(database)/documents/requests/$(requestId)
           ).data.customerId == request.auth.uid
           || (isApprovedOnlineMechanic()
-            && resource.data.status == 'requested'));
+            && resource.data.status == 'requested'
+            && safeProjectionForMechanic()));
       allow list: if isApprovedOnlineMechanic()
-        && resource.data.status == 'requested';
-      allow create: if validProjection();
-      allow update: if ownerCancelsProjection()
         && resource.data.status == 'requested'
-        && request.resource.data.status == 'cancelled'
-        && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status']);
+        && resource.data.projectionVersion == 2;
+      allow create: if validProjection();
+      allow update: if validProjection()
+        || (request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status'])
+          && resource.data.status == 'requested'
+          && ((request.resource.data.status == 'cancelled'
+              && ownerCancelsProjection())
+            || (request.resource.data.status == 'accepted'
+              && ownerAcceptsProjection())));
       allow delete: if false;
     }
 

@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:highway_help/models/job_request.dart';
 import 'package:highway_help/models/mechanic_offer.dart';
+import 'package:highway_help/models/mechanic_request.dart';
 
 class RequestRepositoryException implements Exception {
   const RequestRepositoryException(this.message);
@@ -30,6 +31,10 @@ abstract interface class RequestRepository {
   });
   Future<void> attachPhoto(String requestId, String storagePath);
   Future<void> cancelRequest(String requestId);
+  Future<JobRequest> acceptOffer({
+    required String requestId,
+    required String mechanicId,
+  });
 }
 
 class FirebaseRequestRepository implements RequestRepository {
@@ -75,7 +80,14 @@ class FirebaseRequestRepository implements RequestRepository {
     return _requests.doc(requestId).snapshots().map((snapshot) {
       if (!snapshot.exists) return null;
       final data = snapshot.data()!;
-      if (data['customerId'] != userId) {
+      if (data['customerId'] != userId &&
+          (data['acceptedMechanicId'] != userId ||
+              !{
+                JobStatus.accepted.name,
+                JobStatus.arrived.name,
+                JobStatus.working.name,
+                JobStatus.completed.name,
+              }.contains(data['status']))) {
         throw const RequestRepositoryException(
           'You do not have access to this request.',
         );
@@ -129,7 +141,6 @@ class FirebaseRequestRepository implements RequestRepository {
     try {
       return await _firestore.runTransaction<JobRequest>((transaction) async {
         final snapshot = await transaction.get(reference);
-        final feedSnapshot = await transaction.get(feedReference);
         if (snapshot.exists) {
           final data = snapshot.data()!;
           final sameRequest =
@@ -145,8 +156,7 @@ class FirebaseRequestRepository implements RequestRepository {
               'This request could not be safely retried. Start a new request.',
             );
           }
-          if (data['status'] == JobStatus.requested.name &&
-              !feedSnapshot.exists) {
+          if (data['status'] == JobStatus.requested.name) {
             transaction.set(feedReference, _mechanicRequestData(data));
           }
           return JobRequest.fromFirestore(snapshot.id, data);
@@ -164,13 +174,17 @@ class FirebaseRequestRepository implements RequestRepository {
           'updatedAt': FieldValue.serverTimestamp(),
         };
         transaction.set(reference, data);
+        final coarseLocation = MechanicRequest.coarseLocation(
+          latitude,
+          longitude,
+        );
         transaction.set(feedReference, <String, Object>{
           'problem': problem,
           'vehicleType': vehicleType.name,
-          'location': GeoPoint(latitude, longitude),
-          'locationLabel': locationLabel,
+          'location': coarseLocation,
           'createdAt': FieldValue.serverTimestamp(),
           'status': JobStatus.requested.name,
+          'projectionVersion': 2,
         });
         return JobRequest(
           id: requestId,
@@ -256,16 +270,86 @@ class FirebaseRequestRepository implements RequestRepository {
     }
   }
 
+  @override
+  Future<JobRequest> acceptOffer({
+    required String requestId,
+    required String mechanicId,
+  }) async {
+    final userId = _requireUserId();
+    final request = _requests.doc(requestId);
+    final feed = _firestore.collection('mechanic_requests').doc(requestId);
+    final offer = request.collection('offers').doc(mechanicId);
+    try {
+      return await _firestore.runTransaction<JobRequest>((transaction) async {
+        final requestSnapshot = await transaction.get(request);
+        final offerSnapshot = await transaction.get(offer);
+        final feedSnapshot = await transaction.get(feed);
+        final data = requestSnapshot.data();
+        if (!requestSnapshot.exists || data?['customerId'] != userId) {
+          throw const RequestRepositoryException(
+            'This request is not available to accept.',
+          );
+        }
+        if (!offerSnapshot.exists ||
+            offerSnapshot.data()?['mechanicId'] != mechanicId) {
+          throw const RequestRepositoryException(
+            'This mechanic offer is no longer available.',
+          );
+        }
+        if (data?['status'] == JobStatus.accepted.name &&
+            data?['acceptedMechanicId'] == mechanicId) {
+          return JobRequest.fromFirestore(requestSnapshot.id, data!);
+        }
+        if (data?['status'] != JobStatus.requested.name ||
+            !feedSnapshot.exists) {
+          throw const RequestRepositoryException(
+            'This request is no longer accepting offers.',
+          );
+        }
+
+        transaction.update(request, <String, Object>{
+          'status': JobStatus.accepted.name,
+          'acceptedMechanicId': mechanicId,
+          'acceptedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        transaction.update(feed, <String, Object>{
+          'status': JobStatus.accepted.name,
+        });
+        return JobRequest(
+          id: requestId,
+          problem: data!['problem'] as String,
+          vehicleType: VehicleType.values.firstWhere(
+            (type) => type.name == data['vehicleType'],
+          ),
+          locationLabel: data['locationLabel'] as String,
+          latitude: (data['location'] as GeoPoint).latitude,
+          longitude: (data['location'] as GeoPoint).longitude,
+          status: JobStatus.accepted,
+          note: data['note'] as String?,
+          photoPath: data['photoPath'] as String?,
+          createdAt: (data['createdAt'] as Timestamp?)?.toDate(),
+          acceptedMechanicId: mechanicId,
+        );
+      });
+    } on FirebaseException catch (error) {
+      throw RequestRepositoryException(_messageFor(error));
+    }
+  }
+
   Map<String, Object> _mechanicRequestData(Map<String, dynamic> request) =>
       <String, Object>{
         'problem': request['problem'] as String,
         'vehicleType': request['vehicleType'] as String,
-        'location': request['location'] as GeoPoint,
-        'locationLabel': request['locationLabel'] as String,
+        'location': MechanicRequest.coarseLocation(
+          (request['location'] as GeoPoint).latitude,
+          (request['location'] as GeoPoint).longitude,
+        ),
         'createdAt': request['createdAt'] is Timestamp
             ? request['createdAt'] as Timestamp
             : FieldValue.serverTimestamp(),
         'status': request['status'] as String,
+        'projectionVersion': 2,
       };
 
   String _requireUserId() {

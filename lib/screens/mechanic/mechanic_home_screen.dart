@@ -31,6 +31,7 @@ class _MechanicHomeScreenState extends State<MechanicHomeScreen> {
   late final MechanicMarketplaceRepository _repository;
   late final RequestLocationProvider _locationProvider;
   late Stream<MechanicAvailability?> _availabilityStream;
+  late Stream<List<JobRequest>> _acceptedRequestsStream;
   RequestLocation? _mechanicLocation;
   bool _changingAvailability = false;
   bool _restoringLocation = false;
@@ -43,10 +44,15 @@ class _MechanicHomeScreenState extends State<MechanicHomeScreen> {
     _locationProvider =
         widget.locationProvider ?? GeolocatorRequestLocationProvider();
     _reloadAvailability();
+    _reloadAcceptedRequests();
   }
 
   void _reloadAvailability() {
     _availabilityStream = _repository.watchAvailability().asBroadcastStream();
+  }
+
+  void _reloadAcceptedRequests() {
+    _acceptedRequestsStream = _repository.watchAcceptedRequests();
   }
 
   Future<void> _toggleOnline(bool online) async {
@@ -167,6 +173,11 @@ class _MechanicHomeScreenState extends State<MechanicHomeScreen> {
                   ),
                 ),
               const SizedBox(height: 12),
+              _AcceptedRequestList(
+                stream: _acceptedRequestsStream,
+                onRetry: () => setState(_reloadAcceptedRequests),
+              ),
+              const SizedBox(height: 12),
               Text(
                 'Nearby requests',
                 style: Theme.of(context).textTheme.titleLarge
@@ -219,6 +230,59 @@ class _MechanicHomeScreenState extends State<MechanicHomeScreen> {
           );
         },
       ),
+    );
+  }
+}
+
+class _AcceptedRequestList extends StatelessWidget {
+  const _AcceptedRequestList({required this.stream, required this.onRetry});
+
+  final Stream<List<JobRequest>> stream;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<List<JobRequest>>(
+      stream: stream,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Card(
+            child: ListTile(
+              title: const Text('Could not load accepted jobs.'),
+              trailing: TextButton(
+                onPressed: onRetry,
+                child: const Text('Retry'),
+              ),
+            ),
+          );
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.data!.isEmpty) return const SizedBox.shrink();
+        return Column(
+          children: snapshot.data!.map((request) {
+            return Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                leading: const CircleAvatar(
+                  child: Icon(Icons.assignment_turned_in_outlined),
+                ),
+                title: Text(
+                  '${request.problem} • ${request.vehicleType.label}',
+                ),
+                subtitle: Text(
+                  'Accepted job • ${request.status.name}\n'
+                  '${request.locationLabel}\n'
+                  'Exact location: ${request.latitude.toStringAsFixed(5)}, '
+                  '${request.longitude.toStringAsFixed(5)}',
+                ),
+                isThreeLine: true,
+              ),
+            );
+          }).toList(),
+        );
+      },
     );
   }
 }

@@ -60,23 +60,25 @@ The mechanic flow now includes:
 - Firestore-backed online/offline availability for admin-approved mechanics
 - Foreground location request only when going online; coordinates are kept in
   memory to sort requests by distance and are not saved for mechanics
-- A minimal live request feed (problem, vehicle, exact location) visible only
-  to approved mechanics while online; customer identity and free-text note are
-  not included
+- A minimal live request feed (problem, vehicle, roughly 1-km location) visible
+  only to approved mechanics while online; customer identity, exact location,
+  location label, and free-text note are not included
 - Firestore-backed visit charge, repair charge, and arrival-time offers
 - Customer offer list for their own request
 
-Offer acceptance, tracking, chat, and payment remain demo interactions from
-later stages. Step 4 rules are local and have not been deployed.
+The customer owner retains access to the exact location; the selected mechanic
+receives access only after offer acceptance. Current Firestore rules are local
+and have not been deployed. Firebase Storage remains off.
 
 ## Step 5
 
 The app now includes:
 
-- Accepting an offer
+- Atomically accepting an offer in Firestore
+- Showing an accepted request and its exact location to the assigned,
+  approved mechanic; the customer owner retains access
 - Revealing a demo mechanic phone number after acceptance
-- A mechanic tracking screen
-- A demo chat screen for customer-mechanic messages
+- Existing mechanic tracking and customer-mechanic chat remain demos
 
 ## Step 6
 

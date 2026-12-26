@@ -3,6 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:highway_help/models/mechanic_offer.dart';
 import 'package:highway_help/models/mechanic_request.dart';
+import 'package:highway_help/models/job_request.dart';
 
 class MechanicMarketplaceException implements Exception {
   const MechanicMarketplaceException(this.message);
@@ -30,6 +31,7 @@ abstract interface class MechanicMarketplaceRepository {
   Stream<MechanicAvailability?> watchAvailability();
   Future<void> setOnline(bool isOnline);
   Stream<List<MechanicRequest>> watchAvailableRequests();
+  Stream<List<JobRequest>> watchAcceptedRequests();
   Future<MechanicOffer> sendOffer({
     required String requestId,
     required int visitCharge,
@@ -96,6 +98,7 @@ class FirebaseMechanicMarketplaceRepository
     return _firestore
         .collection('mechanic_requests')
         .where('status', isEqualTo: 'requested')
+        .where('projectionVersion', isEqualTo: 2)
         .snapshots()
         .map((snapshot) {
           final requests = snapshot.docs
@@ -104,6 +107,29 @@ class FirebaseMechanicMarketplaceRepository
           requests.sort((a, b) => b.createdAt.compareTo(a.createdAt));
           return requests;
         });
+  }
+
+  @override
+  Stream<List<JobRequest>> watchAcceptedRequests() {
+    final userId = _requireUserId();
+    return _firestore
+        .collection('requests')
+        .where('acceptedMechanicId', isEqualTo: userId)
+        .where(
+          'status',
+          whereIn: [
+            JobStatus.accepted.name,
+            JobStatus.arrived.name,
+            JobStatus.working.name,
+            JobStatus.completed.name,
+          ],
+        )
+        .snapshots()
+        .map(
+          (snapshot) => snapshot.docs
+              .map((doc) => JobRequest.fromFirestore(doc.id, doc.data()))
+              .toList(),
+        );
   }
 
   @override

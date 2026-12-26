@@ -30,7 +30,9 @@ class MechanicRequest {
     final createdAt = data['createdAt'];
     if (location is! GeoPoint ||
         vehicleType.isEmpty ||
-        createdAt is! Timestamp) {
+        createdAt is! Timestamp ||
+        data['status'] != 'requested' ||
+        data['projectionVersion'] != 2) {
       throw const FormatException('Available request has invalid data.');
     }
 
@@ -38,10 +40,31 @@ class MechanicRequest {
       id: id,
       problem: data['problem'] as String,
       vehicleType: vehicleType.first,
-      locationLabel: data['locationLabel'] as String,
+      locationLabel: approximateLocationLabel(location),
       latitude: location.latitude,
       longitude: location.longitude,
       createdAt: createdAt.toDate(),
     );
+  }
+
+  static GeoPoint coarseLocation(double latitude, double longitude) => GeoPoint(
+    _coarseCoordinate(latitude, -90, 90),
+    _coarseCoordinate(longitude, -180, 180),
+  );
+
+  static String approximateLocationLabel(GeoPoint location) =>
+      'Approximate area: ${location.latitude.toStringAsFixed(2)}, '
+      '${location.longitude.toStringAsFixed(2)}';
+
+  static double _coarseCoordinate(
+    double exact,
+    double minimum,
+    double maximum,
+  ) {
+    final rounded = (exact * 100).roundToDouble() / 100;
+    if ((rounded - exact).abs() >= 0.001) return rounded;
+    final adjacent = exact >= rounded ? rounded - 0.01 : rounded + 0.01;
+    if (adjacent >= minimum && adjacent <= maximum) return adjacent;
+    return exact >= rounded ? rounded + 0.01 : rounded - 0.01;
   }
 }

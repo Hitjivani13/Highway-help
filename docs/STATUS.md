@@ -11,20 +11,40 @@
 Approved data boundary:
 
 - Existing customer request documents remain readable only by their owner and
-  admin; non-existent document lookups reveal no data.
-- An atomic `mechanic_requests` projection includes request ID (document ID),
-  problem, vehicle, precise location, location label, created time, and status.
-  It omits customer identity and free-text note.
-- Only signed-in, admin-approved mechanics marked online can list active feed
-  entries. Customer owners can read their own projection.
+  admin, plus the mechanic assigned after the owner accepts an offer; missing
+  document lookups reveal no data.
+- An atomic, versioned `mechanic_requests` projection includes the request ID
+  as its document ID, problem, vehicle, a coarse location rounded to a
+  roughly-1-km grid, creation time, and status. It omits the exact point,
+  location label, customer identity, and free-text note.
+- Only signed-in, admin-approved mechanics marked online can list active,
+  current-version feed entries. Older exact-location projections are hidden
+  from mechanics until the customer retries the request and refreshes the
+  minimized projection.
 - Mechanic location is requested only when going online, used in memory to
   sort requests, and is not stored.
 - Offers are immutable and visible only to the creating mechanic and the owner
   of the associated request.
 
-Implemented locally. Firestore emulator tests cover these rules. The updated
-Firestore rules have NOT been deployed; deployment requires a separate user
-request. Firebase Storage remains off and its rules are not deployed.
+Implemented locally. Firestore emulator tests cover these rules. The current
+local Firestore rules include the accepted-mechanic access needed for Step 5
+and have NOT been deployed; a new approval is needed before deploying that
+follow-on ruleset. Firebase Storage remains off and its rules are not deployed.
+
+## Step 5 plan
+
+1. Make the mechanic request feed coarse (about 1 km) and reject exact or
+   malformed feed projections.
+2. Keep exact request reads owner-only until an owner accepts an offer; then
+   grant that accepted mechanic access to the exact location.
+3. Persist customer offer acceptance atomically and show the accepted job to
+   its mechanic. Keep the existing tracking/contact/chat demo boundaries.
+4. Cover the security and acceptance behavior with emulator and Flutter tests,
+   run all required checks, and commit once.
+
+The Step 5 Firestore rules have not been deployed; get fresh approval before
+deploying this follow-on ruleset. Do not enable Storage or deploy Storage rules.
+Do not deploy other services.
 
 ## Outstanding before launch
 

@@ -33,6 +33,7 @@ class JobRequest {
     this.note,
     this.photoPath,
     this.createdAt,
+    this.acceptedMechanicId,
   });
 
   final String id;
@@ -45,6 +46,7 @@ class JobRequest {
   final String? note;
   final String? photoPath;
   final DateTime? createdAt;
+  final String? acceptedMechanicId;
 
   factory JobRequest.fromFirestore(String id, Map<String, dynamic> data) {
     final location = data['location'];
@@ -73,6 +75,7 @@ class JobRequest {
       note: data['note'] as String?,
       photoPath: data['photoPath'] as String?,
       createdAt: (data['createdAt'] as Timestamp?)?.toDate(),
+      acceptedMechanicId: data['acceptedMechanicId'] as String?,
     );
   }
 

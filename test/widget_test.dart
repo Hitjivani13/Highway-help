@@ -34,6 +34,29 @@ import 'package:highway_help/screens/customer/request_status_screen.dart';
 import 'package:highway_help/screens/customer/customer_home_screen.dart';
 
 void main() {
+  test('mechanic feed location is coarse and differs from exact location', () {
+    for (final (latitude, longitude) in [(22.3039, 70.8022), (22.30, 70.80)]) {
+      final coarse = MechanicRequest.coarseLocation(latitude, longitude);
+
+      expect(
+        coarse.latitude * 100,
+        closeTo((coarse.latitude * 100).round(), 1e-8),
+      );
+      expect(
+        coarse.longitude * 100,
+        closeTo((coarse.longitude * 100).round(), 1e-8),
+      );
+      expect(
+        (coarse.latitude - latitude).abs(),
+        inInclusiveRange(0.001, 0.011),
+      );
+      expect(
+        (coarse.longitude - longitude).abs(),
+        inInclusiveRange(0.001, 0.011),
+      );
+    }
+  });
+
   testWidgets('shows customer and mechanic role choices', (
     WidgetTester tester,
   ) async {
@@ -393,6 +416,38 @@ void main() {
     expect(marketplace.offers['near']?.repairCharge, 450);
   });
 
+  testWidgets('accepted mechanic sees the exact assigned job location', (
+    WidgetTester tester,
+  ) async {
+    final marketplace =
+        FakeMechanicMarketplaceRepository(
+            availability: const MechanicAvailability(
+              approvalStatus: 'approved',
+              isOnline: false,
+            ),
+            requests: const [],
+          )
+          ..acceptedRequests.add(
+            JobRequest(
+              id: 'accepted-job',
+              problem: 'Battery',
+              vehicleType: VehicleType.car,
+              locationLabel: '123 Main Road',
+              latitude: 22.3039,
+              longitude: 70.8022,
+              status: JobStatus.accepted,
+              acceptedMechanicId: 'test-mechanic',
+            ),
+          );
+    await tester.pumpWidget(
+      MaterialApp(home: MechanicHomeScreen(repository: marketplace)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('123 Main Road'), findsOneWidget);
+    expect(find.textContaining('22.30390, 70.80220'), findsOneWidget);
+  });
+
   testWidgets('customer can accept an offer and open chat', (
     WidgetTester tester,
   ) async {
@@ -400,6 +455,7 @@ void main() {
       ..addOffer(
         const MechanicOffer(
           requestId: 'HH-1001',
+          mechanicId: 'mechanic-42',
           mechanicName: 'Rahul Patel',
           visitCharge: 300,
           repairCharge: 450,
@@ -416,6 +472,7 @@ void main() {
     await tester.tap(find.text('Accept offer'));
     await tester.pumpAndSettle();
 
+    expect(requestRepository.acceptedMechanicId, 'mechanic-42');
     expect(find.text('Track mechanic'), findsOneWidget);
     expect(find.text('+91 98765 43210'), findsOneWidget);
 
@@ -556,6 +613,7 @@ class FakeRequestRepository implements RequestRepository {
   bool failNextCreate = false;
   Completer<void>? createGate;
   JobRequest? lastCreatedRequest;
+  String? acceptedMechanicId;
 
   @override
   String newRequestId() => 'request-${_nextId++}';
@@ -658,6 +716,40 @@ class FakeRequestRepository implements RequestRepository {
     cancelledRequestIds.add(requestId);
     _requestChanges.add(cancelled);
   }
+
+  @override
+  Future<JobRequest> acceptOffer({
+    required String requestId,
+    required String mechanicId,
+  }) async {
+    acceptedMechanicId = mechanicId;
+    final request = _requests[requestId];
+    if (request != null) {
+      return JobRequest(
+        id: request.id,
+        problem: request.problem,
+        vehicleType: request.vehicleType,
+        locationLabel: request.locationLabel,
+        latitude: request.latitude,
+        longitude: request.longitude,
+        status: JobStatus.accepted,
+        note: request.note,
+        photoPath: request.photoPath,
+        createdAt: request.createdAt,
+        acceptedMechanicId: mechanicId,
+      );
+    }
+    return JobRequest(
+      id: requestId,
+      problem: 'Puncture',
+      vehicleType: VehicleType.car,
+      locationLabel: 'Test location',
+      latitude: 0,
+      longitude: 0,
+      status: JobStatus.accepted,
+      acceptedMechanicId: mechanicId,
+    );
+  }
 }
 
 class FakeMechanicMarketplaceRepository
@@ -669,6 +761,7 @@ class FakeMechanicMarketplaceRepository
 
   MechanicAvailability? availability;
   final List<MechanicRequest> requests;
+  final List<JobRequest> acceptedRequests = [];
   final _availabilityChanges =
       StreamController<MechanicAvailability?>.broadcast(sync: true);
   final offers = <String, MechanicOffer>{};
@@ -694,6 +787,10 @@ class FakeMechanicMarketplaceRepository
   @override
   Stream<List<MechanicRequest>> watchAvailableRequests() =>
       Stream.value(requests);
+
+  @override
+  Stream<List<JobRequest>> watchAcceptedRequests() =>
+      Stream.value(acceptedRequests);
 
   @override
   Future<MechanicOffer> sendOffer({

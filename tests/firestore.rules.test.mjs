@@ -8,6 +8,7 @@ import {
 } from "@firebase/rules-unit-testing";
 import {
   GeoPoint,
+  Timestamp,
   collection,
   doc,
   getDocs,
@@ -41,18 +42,24 @@ const requestData = (customerId, overrides = {}) => ({
   ...overrides,
 });
 
+const projectionData = (data, overrides = {}) => ({
+  problem: data.problem,
+  vehicleType: data.vehicleType,
+  location: new GeoPoint(22.30, 70.80),
+  createdAt: data.createdAt,
+  status: data.status,
+  projectionVersion: 2,
+  ...overrides,
+});
+
 const createRequest = (context, id, data) => {
   const firestore = context.firestore();
   const batch = writeBatch(firestore);
   batch.set(doc(firestore, "requests", id), data);
-  batch.set(doc(firestore, "mechanic_requests", id), {
-    problem: data.problem,
-    vehicleType: data.vehicleType,
-    location: data.location,
-    locationLabel: data.locationLabel,
-    createdAt: data.createdAt,
-    status: data.status,
-  });
+  batch.set(
+    doc(firestore, "mechanic_requests", id),
+    projectionData(data),
+  );
   return batch.commit();
 };
 
@@ -191,15 +198,65 @@ test("customers cannot publish a projection for another customer's request", asy
     setDoc(
       doc(otherCustomer.firestore(), "mechanic_requests", "request-a"),
       {
+        ...projectionData(requestData("customer-a")),
         problem: "Towing",
         vehicleType: "truck",
-        location: new GeoPoint(22.3, 70.8),
-        locationLabel: "22.30000, 70.80000",
-        createdAt: serverTimestamp(),
-        status: "requested",
       },
     ),
   );
+});
+
+test("customers cannot expose exact coordinates in the mechanic feed", async () => {
+  const customer = environment.authenticatedContext("customer-a");
+  const firestore = customer.firestore();
+  const batch = writeBatch(firestore);
+  const data = requestData("customer-a");
+  batch.set(doc(firestore, "requests", "request-exact"), data);
+  batch.set(
+    doc(firestore, "mechanic_requests", "request-exact"),
+    projectionData(data, { location: data.location }),
+  );
+  await assertFails(batch.commit());
+});
+
+test("legacy exact-location feed records stay private until owner refreshes them", async () => {
+  const data = requestData("customer-a", {
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const firestore = context.firestore();
+    const legacyProjection = projectionData(data, {
+      location: data.location,
+      locationLabel: data.locationLabel,
+    });
+    delete legacyProjection.projectionVersion;
+    await setDoc(doc(firestore, "requests", "legacy-request"), data);
+    await setDoc(
+      doc(firestore, "mechanic_requests", "legacy-request"),
+      legacyProjection,
+    );
+  });
+  await createMechanicProfile("approved-online");
+
+  const mechanic = environment.authenticatedContext("approved-online");
+  const customer = environment.authenticatedContext("customer-a");
+  const feedPath = ["mechanic_requests", "legacy-request"];
+  await assertFails(getDoc(doc(mechanic.firestore(), ...feedPath)));
+  await assertSucceeds(
+    setDoc(doc(customer.firestore(), ...feedPath), projectionData(data)),
+  );
+  const repaired = (
+    await getDoc(doc(mechanic.firestore(), ...feedPath))
+  ).data();
+  assert.deepEqual(Object.keys(repaired).sort(), [
+    "createdAt",
+    "location",
+    "problem",
+    "projectionVersion",
+    "status",
+    "vehicleType",
+  ]);
 });
 
 test("customers may cancel their own requested job but cannot change status", async () => {
@@ -274,6 +331,15 @@ test("only approved online mechanics can list the minimized request feed", async
       query(
         collection(approved.firestore(), "mechanic_requests"),
         where("status", "==", "requested"),
+        where("projectionVersion", "==", 2),
+      ),
+    ),
+  );
+  await assertFails(
+    getDocs(
+      query(
+        collection(approved.firestore(), "mechanic_requests"),
+        where("status", "==", "requested"),
       ),
     ),
   );
@@ -281,11 +347,15 @@ test("only approved online mechanics can list the minimized request feed", async
   assert.deepEqual(Object.keys(feedData).sort(), [
     "createdAt",
     "location",
-    "locationLabel",
     "problem",
+    "projectionVersion",
     "status",
     "vehicleType",
   ]);
+  assert.notEqual(feedData.location.latitude, 22.3039);
+  assert.notEqual(feedData.location.longitude, 70.8022);
+  assert.ok(Math.abs(feedData.location.latitude - 22.3039) <= 0.006);
+  assert.ok(Math.abs(feedData.location.longitude - 70.8022) <= 0.006);
   await assertFails(
     getDoc(doc(offline.firestore(), "mechanic_requests", "request-a")),
   );
@@ -324,6 +394,11 @@ test("only approved mechanics can change their own online flag", async () => {
         updatedAt: serverTimestamp(),
       },
     ),
+  );
+  await assertFails(
+    updateDoc(doc(pending.firestore(), "mechanics", "pending-mechanic"), {
+      approvalStatus: "approved",
+    }),
   );
   await assertFails(
     updateDoc(doc(pending.firestore(), "mechanics", "pending-mechanic"), {
@@ -418,6 +493,102 @@ test("offers are private to the owning customer and creating mechanic", async ()
   );
   await assertFails(
     updateDoc(offer, { visitCharge: 1 }),
+  );
+  await assertFails(
+    updateDoc(
+      doc(
+        otherMechanic.firestore(),
+        "requests",
+        "request-a",
+        "offers",
+        "mechanic-a",
+      ),
+      { visitCharge: 1 },
+    ),
+  );
+});
+
+test("exact request location is private until its offer is accepted", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const firestore = context.firestore();
+    await createRequest(context, "request-a", requestData("customer-a"));
+    await setDoc(
+      doc(firestore, "requests", "request-a", "offers", "mechanic-a"),
+      offerData("mechanic-a"),
+    );
+  });
+  await createMechanicProfile("mechanic-a", { online: false });
+
+  const owner = environment.authenticatedContext("customer-a");
+  const mechanic = environment.authenticatedContext("mechanic-a");
+  const otherMechanic = environment.authenticatedContext("mechanic-b");
+  const request = doc(owner.firestore(), "requests", "request-a");
+  const feed = doc(owner.firestore(), "mechanic_requests", "request-a");
+
+  await assertSucceeds(getDoc(request));
+  await assertFails(getDoc(doc(mechanic.firestore(), "requests", "request-a")));
+  const pendingJobs = await assertSucceeds(
+    getDocs(
+      query(
+        collection(mechanic.firestore(), "requests"),
+        where("acceptedMechanicId", "==", "mechanic-a"),
+        where("status", "in", [
+          "accepted",
+          "arrived",
+          "working",
+          "completed",
+        ]),
+      ),
+    ),
+  );
+  assert.equal(pendingJobs.size, 0);
+
+  const invalidAcceptance = writeBatch(owner.firestore());
+  invalidAcceptance.update(request, {
+    status: "accepted",
+    acceptedMechanicId: "mechanic-b",
+    acceptedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  invalidAcceptance.update(feed, { status: "accepted" });
+  await assertFails(invalidAcceptance.commit());
+
+  const batch = writeBatch(owner.firestore());
+  batch.update(request, {
+    status: "accepted",
+    acceptedMechanicId: "mechanic-a",
+    acceptedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(feed, { status: "accepted" });
+  await assertSucceeds(batch.commit());
+
+  const acceptedRequest = doc(mechanic.firestore(), "requests", "request-a");
+  const exactData = (await getDoc(acceptedRequest)).data();
+  assert.equal(exactData.location.latitude, 22.3039);
+  assert.equal(exactData.location.longitude, 70.8022);
+  await assertSucceeds(
+    getDocs(
+      query(
+        collection(mechanic.firestore(), "requests"),
+        where("acceptedMechanicId", "==", "mechanic-a"),
+        where("status", "in", [
+          "accepted",
+          "arrived",
+          "working",
+          "completed",
+        ]),
+      ),
+    ),
+  );
+  await assertFails(
+    getDoc(doc(otherMechanic.firestore(), "requests", "request-a")),
+  );
+  await assertFails(
+    updateDoc(doc(mechanic.firestore(), "requests", "request-a"), {
+      status: "working",
+      updatedAt: serverTimestamp(),
+    }),
   );
 });
 

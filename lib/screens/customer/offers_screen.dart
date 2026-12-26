@@ -22,6 +22,8 @@ class OffersScreen extends StatefulWidget {
 
 class _OffersScreenState extends State<OffersScreen> {
   late Stream<List<MechanicOffer>> _offersStream;
+  String? _acceptingMechanicId;
+  String? _acceptError;
 
   @override
   void initState() {
@@ -31,6 +33,29 @@ class _OffersScreenState extends State<OffersScreen> {
 
   void _reload() {
     _offersStream = widget.repository.watchOffers(widget.requestId);
+  }
+
+  Future<void> _acceptOffer(MechanicOffer offer) async {
+    setState(() {
+      _acceptingMechanicId = offer.mechanicId;
+      _acceptError = null;
+    });
+    try {
+      await widget.repository.acceptOffer(
+        requestId: widget.requestId,
+        mechanicId: offer.mechanicId,
+      );
+      if (!mounted) return;
+      DemoRepository.acceptOffer(offer);
+      DemoRepository.jobStatus.value = JobStatus.accepted;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => TrackingScreen(offer: offer)),
+      );
+    } on RequestRepositoryException catch (error) {
+      if (mounted) setState(() => _acceptError = error.message);
+    } finally {
+      if (mounted) setState(() => _acceptingMechanicId = null);
+    }
   }
 
   @override
@@ -93,18 +118,25 @@ class _OffersScreenState extends State<OffersScreen> {
                         'Estimated total: ₹${offer.estimatedTotal}',
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
+                      if (_acceptError != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _acceptError!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       FilledButton(
-                        onPressed: () {
-                          DemoRepository.acceptOffer(offer);
-                          DemoRepository.jobStatus.value = JobStatus.accepted;
-                          Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => TrackingScreen(offer: offer),
-                            ),
-                          );
-                        },
-                        child: const Text('Accept offer'),
+                        onPressed: _acceptingMechanicId == null
+                            ? () => _acceptOffer(offer)
+                            : null,
+                        child: Text(
+                          _acceptingMechanicId == offer.mechanicId
+                              ? 'Confirming...'
+                              : 'Accept offer',
+                        ),
                       ),
                     ],
                   ),
