@@ -1,0 +1,273 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isApprovedOnlineMechanic() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.role == 'mechanic'
+        && get(/databases/$(database)/documents/mechanics/$(request.auth.uid))
+          .data.approvalStatus == 'approved'
+        && get(/databases/$(database)/documents/mechanics/$(request.auth.uid))
+          .data.online == true;
+    }
+
+    match /users/{userId} {
+      allow read: if isAdmin()
+        || (signedIn() && request.auth.uid == userId);
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'name', 'phone', 'role', 'vehicle', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.role in ['customer', 'mechanic']
+        && request.resource.data.phone == request.auth.token.phone_number;
+      allow update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.phone == resource.data.phone
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'vehicle', 'updatedAt']);
+    }
+
+    match /mechanics/{mechanicId} {
+      allow read: if isAdmin()
+        || (signedIn() && request.auth.uid == mechanicId);
+      allow create: if signedIn()
+        && request.auth.uid == mechanicId
+        && request.resource.data.keys().hasOnly([
+          'id', 'approvalStatus', 'services', 'online', 'rating', 'createdAt'
+        ])
+        && request.resource.data.id == request.auth.uid
+        && request.resource.data.approvalStatus == 'pending'
+        && request.resource.data.online == false
+        && request.resource.data.rating == 0;
+      allow update: if isAdmin()
+        || (signedIn()
+          && request.auth.uid == mechanicId
+          && resource.data.approvalStatus == 'approved'
+          && request.resource.data.approvalStatus
+            == resource.data.approvalStatus
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['online', 'updatedAt'])
+          && request.resource.data.online is bool
+          && request.resource.data.updatedAt == request.time);
+    }
+
+    match /requests/{requestId} {
+      function isRequestOwner(data) {
+        return signedIn() && data.customerId == request.auth.uid;
+      }
+
+      function isOwner() {
+        return isRequestOwner(resource.data);
+      }
+
+      function validCreate() {
+        return signedIn()
+          && request.resource.data.keys().hasAll([
+            'customerId', 'problem', 'vehicleType', 'location',
+            'locationLabel', 'note', 'status', 'createdAt', 'updatedAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'customerId', 'problem', 'vehicleType', 'location',
+            'locationLabel', 'note', 'status', 'createdAt', 'updatedAt'
+          ])
+          && request.resource.data.customerId == request.auth.uid
+          && request.resource.data.problem
+            in ['Puncture', 'Battery', 'Fuel', 'Engine', 'Towing']
+          && request.resource.data.vehicleType in ['bike', 'car', 'truck']
+          && request.resource.data.location is latlng
+          && request.resource.data.locationLabel is string
+          && request.resource.data.locationLabel.size() <= 80
+          && request.resource.data.note is string
+          && request.resource.data.note.size() <= 500
+          && request.resource.data.status == 'requested'
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && existsAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          )
+          && getAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          ).data.problem == request.resource.data.problem
+          && getAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          ).data.vehicleType == request.resource.data.vehicleType
+          && getAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          ).data.location == request.resource.data.location
+          && getAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          ).data.locationLabel == request.resource.data.locationLabel
+          && getAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          ).data.createdAt == request.time
+          && getAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          ).data.status == 'requested';
+      }
+
+      function canCancel() {
+        return isOwner()
+          && resource.data.status == 'requested'
+          && request.resource.data.customerId == resource.data.customerId
+          && request.resource.data.status == 'cancelled'
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'cancelledAt', 'updatedAt'])
+          && request.resource.data.cancelledAt == request.time
+          && request.resource.data.updatedAt == request.time
+          && (!existsAfter(
+            /databases/$(database)/documents/mechanic_requests/$(requestId)
+          )
+            || getAfter(
+              /databases/$(database)/documents/mechanic_requests/$(requestId)
+            ).data.status == 'cancelled');
+      }
+
+      function canAttachPrivatePhoto() {
+        return isOwner()
+          && resource.data.status == 'requested'
+          && !resource.data.keys().hasAny(['photoPath'])
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.customerId == resource.data.customerId
+          && request.resource.data.photoPath
+            == 'request-photos/' + requestId + '/photo.jpg'
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['photoPath', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time;
+      }
+
+      allow get: if isAdmin()
+        || !exists(/databases/$(database)/documents/requests/$(requestId))
+        || isOwner();
+      allow list: if isAdmin() || isOwner();
+      allow create: if validCreate();
+      allow update: if isAdmin() || canCancel() || canAttachPrivatePhoto();
+      allow delete: if false;
+    }
+
+    match /mechanic_requests/{requestId} {
+      function parentRequestAfter() {
+        return getAfter(
+          /databases/$(database)/documents/requests/$(requestId)
+        );
+      }
+
+      function validProjection() {
+        return signedIn()
+          && existsAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          )
+          && parentRequestAfter().data.customerId == request.auth.uid
+          && parentRequestAfter().data.status == 'requested'
+          && request.resource.data.keys().hasOnly([
+            'problem', 'vehicleType', 'location', 'locationLabel',
+            'createdAt', 'status'
+          ])
+          && request.resource.data.problem
+            == parentRequestAfter().data.problem
+          && request.resource.data.vehicleType
+            == parentRequestAfter().data.vehicleType
+          && request.resource.data.location
+            == parentRequestAfter().data.location
+          && request.resource.data.locationLabel
+            == parentRequestAfter().data.locationLabel
+          && request.resource.data.createdAt
+            == parentRequestAfter().data.createdAt
+          && request.resource.data.status == 'requested';
+      }
+
+      function ownerCancelsProjection() {
+        return signedIn()
+          && existsAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          )
+          && getAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.customerId == request.auth.uid
+          && getAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.status == 'cancelled';
+      }
+
+      allow get: if signedIn()
+        && (!exists(/databases/$(database)/documents/requests/$(requestId))
+          || get(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.customerId == request.auth.uid
+          || (isApprovedOnlineMechanic()
+            && resource.data.status == 'requested'));
+      allow list: if isApprovedOnlineMechanic()
+        && resource.data.status == 'requested';
+      allow create: if validProjection();
+      allow update: if ownerCancelsProjection()
+        && resource.data.status == 'requested'
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    match /requests/{requestId}/offers/{mechanicId} {
+      function parentRequest() {
+        return get(
+          /databases/$(database)/documents/requests/$(requestId)
+        );
+      }
+
+      allow read: if signedIn()
+        && (request.auth.uid == mechanicId
+          || parentRequest().data.customerId == request.auth.uid);
+      allow create: if isApprovedOnlineMechanic()
+        && request.auth.uid == mechanicId
+        && exists(/databases/$(database)/documents/requests/$(requestId))
+        && parentRequest().data.status == 'requested'
+        && request.resource.data.keys().hasOnly([
+          'mechanicId', 'mechanicName', 'visitCharge',
+          'repairCharge', 'arrivalMinutes', 'createdAt'
+        ])
+        && request.resource.data.mechanicId == request.auth.uid
+        && request.resource.data.mechanicName
+          == get(/databases/$(database)/documents/users/$(request.auth.uid))
+            .data.name
+        && request.resource.data.visitCharge is int
+        && request.resource.data.visitCharge >= 0
+        && request.resource.data.repairCharge is int
+        && request.resource.data.repairCharge >= 0
+        && request.resource.data.arrivalMinutes is int
+        && request.resource.data.arrivalMinutes > 0
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /offers/{offerId} {
+      allow read, write: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isAdmin()
+        || (signedIn() && request.auth.uid == resource.data.customer);
+      allow create, update: if false;
+    }
+
+    match /ratings/{ratingId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.from == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

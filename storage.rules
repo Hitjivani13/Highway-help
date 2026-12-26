@@ -1,0 +1,25 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function ownsRequestedJob(requestId) {
+      let requestDocument = firestore.get(
+        /databases/(default)/documents/requests/$(requestId)
+      );
+      return request.auth != null
+        && requestDocument.data.customerId == request.auth.uid
+        && requestDocument.data.status == 'requested';
+    }
+
+    match /request-photos/{requestId}/photo.jpg {
+      allow read: if ownsRequestedJob(requestId);
+      allow write: if ownsRequestedJob(requestId)
+        && resource == null
+        && request.resource.size <= 1 * 1024 * 1024
+        && request.resource.contentType == 'image/jpeg';
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

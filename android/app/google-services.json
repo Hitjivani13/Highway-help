@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1070101353330",
+    "project_id": "highway-help-f0865",
+    "storage_bucket": "highway-help-f0865.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1070101353330:android:7567ec3d90abc5aed703eb",
+        "android_client_info": {
+          "package_name": "com.highwayhelp.highway_help"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDtObdGmDEQy_HHT7solN6yXvihsfMkppc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

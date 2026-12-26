@@ -1,0 +1,40 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8080
+    },
+    "storage": {
+      "port": 9199
+    },
+    "ui": {
+      "enabled": false
+    }
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "highway-help-f0865",
+          "appId": "1:1070101353330:android:7567ec3d90abc5aed703eb",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "highway-help-f0865",
+          "configurations": {
+            "android": "1:1070101353330:android:7567ec3d90abc5aed703eb",
+            "ios": "1:1070101353330:ios:fbfeba8a7bfd9c38d703eb",
+            "web": "1:1070101353330:web:d2ef65169d79fe27d703eb"
+          }
+        }
+      }
+    }
+  }
+}
