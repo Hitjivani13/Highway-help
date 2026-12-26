@@ -197,7 +197,71 @@ service cloud.firestore {
           ).data.status == 'accepted';
       }
 
-      function canAdvanceStatus() {
+      function canRecordStartCodeAttempt() {
+        let currentAttempts = resource.data.get('startCodeAttempts', 0);
+        let nextAttempts = request.resource.data.startCodeAttempts;
+        let attemptId = request.resource.data.get(
+          'startCodeLastAttemptId',
+          ''
+        );
+        let attemptPath = /databases/$(database)/documents/requests/$(requestId)/start_code_attempts/$(attemptId);
+        return isAcceptedMechanic(resource.data)
+          && resource.data.status == 'accepted'
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.customerId == resource.data.customerId
+          && request.resource.data.acceptedMechanicId
+            == resource.data.acceptedMechanicId
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly([
+              'startCodeAttempts', 'startCodeLastAttemptId',
+              'startCodeLockedAt', 'updatedAt'
+            ])
+          && currentAttempts is int
+          && nextAttempts is int
+          && nextAttempts == currentAttempts + 1
+          && attemptId is string
+          && existsAfter(attemptPath)
+          && getAfter(attemptPath).data.attemptedAt == request.time
+          && getAfter(attemptPath).data.keys().hasOnly(['code', 'attemptedAt'])
+          && getAfter(attemptPath).data.code is string
+          && getAfter(attemptPath).data.code.matches('^[0-9]{4}$')
+          && request.resource.data.updatedAt == request.time
+          && (!resource.data.keys().hasAny(['startCodeLockedAt'])
+            || request.time >= resource.data.startCodeLockedAt
+              + duration.value(15, 'm'))
+          && (nextAttempts < 5
+            ? !request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['startCodeLockedAt'])
+            : request.resource.data.startCodeLockedAt == request.time);
+      }
+
+      function canConfirmArrival() {
+        let attemptId = resource.data.get('startCodeLastAttemptId', '');
+        let attemptPath = /databases/$(database)/documents/requests/$(requestId)/start_code_attempts/$(attemptId);
+        return isAcceptedMechanic(resource.data)
+          && request.resource.data.status == 'arrived'
+          && request.resource.data.customerId == resource.data.customerId
+          && request.resource.data.acceptedMechanicId
+            == resource.data.acceptedMechanicId
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && resource.data.get('startCodeAttempts', 0) is int
+          && resource.data.get('startCodeAttempts', 0) > 0
+          && attemptId is string
+          && exists(attemptPath)
+          && get(attemptPath).data.code
+            == get(
+              /databases/$(database)/documents/requests/$(requestId)/private/start_code
+            ).data.code
+          && (!resource.data.keys().hasAny(['startCodeLockedAt'])
+            || request.time >= resource.data.startCodeLockedAt
+              + duration.value(15, 'm')
+            || get(attemptPath).data.attemptedAt
+              == resource.data.startCodeLockedAt);
+      }
+
+      function canAdvanceWorkStatus() {
         return isAcceptedMechanic(resource.data)
           && request.resource.data.customerId == resource.data.customerId
           && request.resource.data.acceptedMechanicId
@@ -205,18 +269,7 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['status', 'updatedAt'])
           && request.resource.data.updatedAt == request.time
-          && ((resource.data.status == 'accepted'
-              && request.resource.data.status == 'arrived'
-              && existsAfter(
-                /databases/$(database)/documents/requests/$(requestId)/start_code_attempts/arrival
-              )
-              && getAfter(
-                /databases/$(database)/documents/requests/$(requestId)/start_code_attempts/arrival
-              ).data.code
-                == get(
-                  /databases/$(database)/documents/requests/$(requestId)/private/start_code
-                ).data.code)
-            || (resource.data.status == 'arrived'
+          && ((resource.data.status == 'arrived'
               && request.resource.data.status == 'working')
             || (resource.data.status == 'working'
               && request.resource.data.status == 'completed'));
@@ -232,7 +285,9 @@ service cloud.firestore {
         || canCancel()
         || canAttachPrivatePhoto()
         || canAcceptOffer()
-        || canAdvanceStatus();
+        || canRecordStartCodeAttempt()
+        || canConfirmArrival()
+        || canAdvanceWorkStatus();
       allow delete: if false;
 
       match /private/{secretId} {
@@ -258,27 +313,31 @@ service cloud.firestore {
       }
 
       match /start_code_attempts/{attemptId} {
-        allow create: if attemptId == 'arrival'
-          && signedIn()
-          && request.auth.uid
-            == get(
-              /databases/$(database)/documents/requests/$(requestId)
-            ).data.acceptedMechanicId
-          && get(
+        function parentRequest() {
+          return get(
             /databases/$(database)/documents/requests/$(requestId)
-          ).data.status == 'accepted'
-          && isAcceptedMechanic(
-            get(
-              /databases/$(database)/documents/requests/$(requestId)
-            ).data
-          )
-          && request.resource.data.keys().hasOnly(['code'])
+          );
+        }
+
+        function parentRequestAfter() {
+          return getAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          );
+        }
+
+        allow create: if signedIn()
+          && attemptId.size() > 0
+          && attemptId.size() <= 150
+          && request.auth.uid == parentRequest().data.acceptedMechanicId
+          && parentRequest().data.status == 'accepted'
+          && isAcceptedMechanic(parentRequest().data)
+          && request.resource.data.keys().hasOnly(['code', 'attemptedAt'])
           && request.resource.data.code is string
           && request.resource.data.code.matches('^[0-9]{4}$')
-          && request.resource.data.code
-            == get(
-              /databases/$(database)/documents/requests/$(requestId)/private/start_code
-            ).data.code;
+          && request.resource.data.attemptedAt == request.time
+          && parentRequestAfter().data.startCodeAttempts
+            == parentRequest().data.get('startCodeAttempts', 0) + 1
+          && parentRequestAfter().data.startCodeLastAttemptId == attemptId;
         allow read, update, delete: if false;
       }
 

@@ -114,6 +114,31 @@ const cancelRequest = (context, id) => {
   return batch.commit();
 };
 
+const recordStartCodeAttempt = (
+  context,
+  requestId,
+  attemptId,
+  code,
+  attemptNumber,
+) => {
+  const firestore = context.firestore();
+  const batch = writeBatch(firestore);
+  const update = {
+    startCodeAttempts: attemptNumber,
+    startCodeLastAttemptId: attemptId,
+    updatedAt: serverTimestamp(),
+  };
+  if (attemptNumber >= 5) {
+    update.startCodeLockedAt = serverTimestamp();
+  }
+  batch.set(
+    doc(firestore, "requests", requestId, "start_code_attempts", attemptId),
+    { code, attemptedAt: serverTimestamp() },
+  );
+  batch.update(doc(firestore, "requests", requestId), update);
+  return batch.commit();
+};
+
 before(async () => {
   environment = await initializeTestEnvironment({
     projectId,
@@ -612,7 +637,7 @@ test("exact request location is private until its offer is accepted", async () =
   );
 });
 
-test("only the customer can read the start code; only the assigned mechanic can verify it", async () => {
+test("only the customer can read the start code", async () => {
   await environment.withSecurityRulesDisabled(async (context) => {
     const firestore = context.firestore();
     await createRequest(context, "request-a", requestData("customer-a"));
@@ -676,48 +701,55 @@ test("assigned mechanic must use the start code and advance job status in order"
   const mechanic = environment.authenticatedContext("mechanic-a");
   const otherMechanic = environment.authenticatedContext("mechanic-b");
   const request = doc(mechanic.firestore(), "requests", "request-a");
-  const arrivalAttempt = doc(
-    mechanic.firestore(),
-    "requests",
-    "request-a",
-    "start_code_attempts",
-    "arrival",
-  );
 
-  const wrongCode = writeBatch(mechanic.firestore());
-  wrongCode.set(arrivalAttempt, { code: "9999" });
-  wrongCode.update(request, {
-    status: "arrived",
-    updatedAt: serverTimestamp(),
-  });
-  await assertFails(wrongCode.commit());
-  assert.equal((await getDoc(request)).data().status, "accepted");
-
-  const otherMechanicAttempt = writeBatch(otherMechanic.firestore());
-  otherMechanicAttempt.set(
-    doc(
-      otherMechanic.firestore(),
-      "requests",
+  await assertSucceeds(
+    recordStartCodeAttempt(
+      mechanic,
       "request-a",
-      "start_code_attempts",
-      "arrival",
+      "wrong-attempt",
+      "9999",
+      1,
     ),
-    { code: startCode },
   );
-  otherMechanicAttempt.update(
-    doc(otherMechanic.firestore(), "requests", "request-a"),
-    { status: "arrived", updatedAt: serverTimestamp() },
-  );
-  await assertFails(otherMechanicAttempt.commit());
+  assert.equal((await getDoc(request)).data().status, "accepted");
+  assert.equal((await getDoc(request)).data().startCodeAttempts, 1);
 
-  const validArrival = writeBatch(mechanic.firestore());
-  validArrival.set(arrivalAttempt, { code: startCode });
-  validArrival.update(request, {
-    status: "arrived",
-    updatedAt: serverTimestamp(),
-  });
-  await assertSucceeds(validArrival.commit());
-  await assertFails(getDoc(arrivalAttempt));
+  await assertFails(
+    recordStartCodeAttempt(
+      otherMechanic,
+      "request-a",
+      "other-mechanic-attempt",
+      startCode,
+      2,
+    ),
+  );
+
+  await assertSucceeds(
+    recordStartCodeAttempt(
+      mechanic,
+      "request-a",
+      "correct-attempt",
+      startCode,
+      2,
+    ),
+  );
+  await assertSucceeds(
+    updateDoc(request, {
+      status: "arrived",
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    getDoc(
+      doc(
+        mechanic.firestore(),
+        "requests",
+        "request-a",
+        "start_code_attempts",
+        "correct-attempt",
+      ),
+    ),
+  );
 
   await assertSucceeds(
     updateDoc(request, {
@@ -742,6 +774,79 @@ test("assigned mechanic must use the start code and advance job status in order"
       doc(owner.firestore(), "requests", "request-a"),
       { status: "working", updatedAt: serverTimestamp() },
     ),
+  );
+});
+
+test("five start-code failures lock arrival attempts for 15 minutes", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const firestore = context.firestore();
+    await createRequest(context, "request-a", requestData("customer-a"));
+    await setDoc(
+      doc(firestore, "requests", "request-a", "offers", "mechanic-a"),
+      offerData("mechanic-a"),
+    );
+    await updateDoc(doc(firestore, "requests", "request-a"), {
+      status: "accepted",
+      acceptedMechanicId: "mechanic-a",
+    });
+  });
+  await createMechanicProfile("mechanic-a");
+
+  const mechanic = environment.authenticatedContext("mechanic-a");
+  const request = doc(mechanic.firestore(), "requests", "request-a");
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    await assertSucceeds(
+      recordStartCodeAttempt(
+        mechanic,
+        "request-a",
+        `wrong-${attempt}`,
+        "9999",
+        attempt,
+      ),
+    );
+  }
+
+  const lockedRequest = (await getDoc(request)).data();
+  assert.equal(lockedRequest.startCodeAttempts, 5);
+  assert.ok(lockedRequest.startCodeLockedAt instanceof Timestamp);
+  await assertFails(
+    recordStartCodeAttempt(
+      mechanic,
+      "request-a",
+      "locked-correct-code",
+      startCode,
+      6,
+    ),
+  );
+  await assertFails(
+    updateDoc(request, {
+      status: "arrived",
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  assert.equal((await getDoc(request)).data().status, "accepted");
+
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), "requests", "request-a"), {
+      startCodeLockedAt: Timestamp.fromDate(
+        new Date(Date.now() - 16 * 60 * 1000),
+      ),
+    });
+  });
+  await assertSucceeds(
+    recordStartCodeAttempt(
+      mechanic,
+      "request-a",
+      "after-lock-correct-code",
+      startCode,
+      6,
+    ),
+  );
+  await assertSucceeds(
+    updateDoc(request, {
+      status: "arrived",
+      updatedAt: serverTimestamp(),
+    }),
   );
 });
 

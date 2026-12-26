@@ -145,11 +145,9 @@ class FirebaseMechanicMarketplaceRepository
   }) async {
     final mechanicId = _requireUserId();
     final request = _firestore.collection('requests').doc(requestId);
-    final arrivalAttempt = request
-        .collection('start_code_attempts')
-        .doc('arrival');
     final isArrival = status == JobStatus.arrived;
-    if (isArrival && (startCode == null || !RegExp(r'^\d{4}$').hasMatch(startCode))) {
+    if (isArrival &&
+        (startCode == null || !RegExp(r'^\d{4}$').hasMatch(startCode))) {
       throw const MechanicMarketplaceException(
         "Enter the customer's 4-digit start code.",
       );
@@ -160,7 +158,17 @@ class FirebaseMechanicMarketplaceRepository
       );
     }
 
+    var attemptRecorded = false;
     try {
+      if (isArrival) {
+        await _recordStartCodeAttempt(
+          request: request,
+          mechanicId: mechanicId,
+          code: startCode!,
+        );
+        attemptRecorded = true;
+      }
+
       await _firestore.runTransaction<void>((transaction) async {
         final snapshot = await transaction.get(request);
         final data = snapshot.data();
@@ -180,15 +188,68 @@ class FirebaseMechanicMarketplaceRepository
           );
         }
 
-        if (isArrival) {
-          transaction.set(arrivalAttempt, {'code': startCode!});
-        }
         transaction.update(request, <String, Object>{
           'status': status.name,
           'updatedAt': FieldValue.serverTimestamp(),
         });
       });
     } on FirebaseException catch (error) {
+      if (isArrival && attemptRecorded && error.code == 'permission-denied') {
+        throw const MechanicMarketplaceException(
+          'Incorrect start code or arrival is no longer available.',
+        );
+      }
+      if (isArrival && error.code == 'permission-denied') {
+        throw const MechanicMarketplaceException(
+          'This code attempt may be temporarily locked after repeated '
+          'incorrect codes. Wait 15 minutes and retry.',
+        );
+      }
+      throw MechanicMarketplaceException(_messageFor(error));
+    }
+  }
+
+  Future<void> _recordStartCodeAttempt({
+    required DocumentReference<Map<String, dynamic>> request,
+    required String mechanicId,
+    required String code,
+  }) async {
+    final attempt = request.collection('start_code_attempts').doc();
+    try {
+      await _firestore.runTransaction<void>((transaction) async {
+        final snapshot = await transaction.get(request);
+        final data = snapshot.data();
+        if (!snapshot.exists ||
+            data?['acceptedMechanicId'] != mechanicId ||
+            data?['status'] != JobStatus.accepted.name) {
+          throw const MechanicMarketplaceException(
+            'This job no longer accepts an arrival code.',
+          );
+        }
+
+        final attempts = data?['startCodeAttempts'] as int? ?? 0;
+        final nextAttempt = attempts + 1;
+        final update = <String, Object>{
+          'startCodeAttempts': nextAttempt,
+          'startCodeLastAttemptId': attempt.id,
+          'updatedAt': FieldValue.serverTimestamp(),
+        };
+        if (nextAttempt >= 5) {
+          update['startCodeLockedAt'] = FieldValue.serverTimestamp();
+        }
+        transaction.set(attempt, <String, Object>{
+          'code': code,
+          'attemptedAt': FieldValue.serverTimestamp(),
+        });
+        transaction.update(request, update);
+      });
+    } on FirebaseException catch (error) {
+      if (error.code == 'permission-denied') {
+        throw const MechanicMarketplaceException(
+          'This code attempt may be temporarily locked after repeated '
+          'incorrect codes. Wait 15 minutes and retry.',
+        );
+      }
       throw MechanicMarketplaceException(_messageFor(error));
     }
   }

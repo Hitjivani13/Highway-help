@@ -518,11 +518,13 @@ void main() {
     await tester.tap(find.text('Arrived'));
     await tester.pumpAndSettle();
     expect(find.text('Incorrect start code'), findsOneWidget);
+    expect(marketplace.startCodeAttempts, 1);
 
     await tester.enterText(find.byType(TextField), '2468');
     await tester.tap(find.text('Arrived'));
     await tester.pumpAndSettle();
 
+    expect(marketplace.startCodeAttempts, 2);
     expect(marketplace.advancedStatus, JobStatus.arrived);
     expect(find.text('Start work'), findsOneWidget);
     await tester.tap(find.text('Start work'));
@@ -800,6 +802,7 @@ class FakeMechanicMarketplaceRepository
       StreamController<MechanicAvailability?>.broadcast(sync: true);
   final offers = <String, MechanicOffer>{};
   JobStatus? advancedStatus;
+  int startCodeAttempts = 0;
 
   @override
   String get currentUserId => 'test-mechanic';
@@ -833,8 +836,11 @@ class FakeMechanicMarketplaceRepository
     required JobStatus status,
     String? startCode,
   }) async {
-    if (status == JobStatus.arrived && startCode != '2468') {
-      throw const MechanicMarketplaceException('Incorrect start code');
+    if (status == JobStatus.arrived) {
+      startCodeAttempts++;
+      if (startCode != '2468') {
+        throw const MechanicMarketplaceException('Incorrect start code');
+      }
     }
     advancedStatus = status;
   }

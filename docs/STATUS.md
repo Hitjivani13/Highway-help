@@ -52,15 +52,16 @@ enable Storage or deploy Storage rules. Do not deploy other services.
    arrival attempt in Firestore rules.
 3. Store customer ratings in a participant-private, immutable request
    subcollection.
-4. Cover these additions with rules and app tests; leave payment, Storage, and
-   chat integrations unchanged.
+4. Limit repeated start-code guesses with a Firestore-enforced counter and
+   15-minute lockout; leave payment, Storage, and chat integrations unchanged.
 
 Implemented locally. `flutter analyze` passed, all 19 Flutter tests passed, and
-all 19 Firestore/Storage rules tests passed against local emulators. Added the
-Step 6 status, start-code, and rating path to the Android integration test, but
-could not run that suite: `flutter devices` found only Linux and no Android
-emulator or phone. The Step 6 Firestore rules have not been deployed. No
-Storage or billing changes were made.
+all 20 Firestore/Storage rules tests passed against local emulators, including
+the five-attempt lockout and post-lock recovery. Added the Step 6 status,
+start-code, and rating path to the Android integration test, but could not run
+that suite: `flutter devices` found only Linux and no Android emulator or
+phone. The Firestore rules have not been deployed. No Storage or billing
+changes were made.
 
 ## Outstanding before launch
 
@@ -86,4 +87,6 @@ Storage or billing changes were made.
 - Photo selection and failure messaging: NOT tested on a real phone.
 - Mechanic start-code verification and accepted → arrived → working → completed
   status progression: NOT tested on a real phone.
+- Repeated wrong start-code attempts and the lockout message: NOT tested on a
+  real phone.
 - Customer rating submission: NOT tested on a real phone.

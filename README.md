@@ -92,11 +92,12 @@ The app now includes:
 | Mechanic self-approval denied (`mechanics cannot set their own approval flag`) | PASS | Firestore rules emulator |
 | Coarse mechanic feed (`only approved online mechanics can list the minimized request feed`) | PASS | Firestore rules emulator |
 | Exact location only after acceptance (`exact request location is private until its offer is accepted`) | PASS | Firestore rules emulator |
-| Firestore and Storage rules suite (19 tests) | PASS | Local Firestore and Storage emulators only; Storage was not enabled or deployed |
+| Firestore and Storage rules suite (20 tests) | PASS | Local Firestore and Storage emulators only; Storage was not enabled or deployed |
 | Emulator: two mechanics accept concurrently | PASS | Firebase Firestore emulator |
 | Emulator: cancellation races offer submission | PASS | Firebase Firestore emulator |
-| Start-code privacy and mechanic verification (`only the customer can read the start code; only the assigned mechanic can verify it`) | PASS | Firestore rules emulator |
+| Start-code privacy (`only the customer can read the start code`) | PASS | Firestore rules emulator |
 | Mechanic status progression (`assigned mechanic must use the start code and advance job status in order`) | PASS | Firestore rules emulator; Flutter widget test |
+| Five wrong start-code attempts trigger a 15-minute lockout | PASS | Firestore rules emulator (`five start-code failures lock arrival attempts for 15 minutes`) |
 | Customer rating privacy and immutability (`completed job ratings are owner-created, immutable, and participant-private`) | PASS | Firestore rules emulator |
 | Customer/mechanic app integration suite | NOT TESTED locally; CI job configured | Hosted Android emulator job, first run pending |
 | Release app can connect to test emulators | PASS: no production emulator wiring; test harness rejects release mode | Source/config review |
@@ -114,6 +115,7 @@ The app now includes:
 | Real-phone offer acceptance and exact-location access | NOT TESTED | Real Android phone |
 | Real-phone optional photo/failure behavior | NOT TESTED | Real Android phone |
 | Real-phone mechanic start-code verification and job status progression | NOT TESTED | Real Android phone |
+| Real-phone repeated wrong start-code attempts and 15-minute lockout | NOT TESTED | Real Android phone |
 | Real-phone customer rating submission | NOT TESTED | Real Android phone |
 
 ### Demo-only screens
@@ -138,7 +140,8 @@ The app now includes:
 - Firestore-backed mechanic job progress: accepted → arrived → working →
   completed
 - A customer-only four-digit start code; the assigned mechanic submits it at
-  arrival and Firestore rules verify it without exposing the saved code
+  arrival and Firestore rules verify it without exposing the saved code. Five
+  consecutive guesses trigger a 15-minute lockout.
 - Customer ratings stored under the request, readable only by the customer and
   assigned mechanic, and immutable after submission
 - Emulator coverage for code privacy/verification, ordered status changes, and
