@@ -80,6 +80,52 @@ The app now includes:
 - Revealing a demo mechanic phone number after acceptance
 - Existing mechanic tracking and customer-mechanic chat remain demos
 
+### Verification status
+
+| Test or setup check | Status | Where |
+| --- | --- | --- |
+| Firestore Standard database in `asia-south1` | PASS | Firebase CLI check |
+| Phone sign-in provider enabled | PASS (user-confirmed) | Firebase Console |
+| Two Firebase Auth test phone numbers configured | PASS (user-confirmed) | Firebase Console |
+| Android SHA-1/SHA-256 registered | PASS (user-confirmed) | Firebase Console |
+| Flutter unit/widget suite (19 tests) | PASS | Linux `flutter test` |
+| Mechanic self-approval denied (`mechanics cannot set their own approval flag`) | PASS | Firestore rules emulator |
+| Coarse mechanic feed (`only approved online mechanics can list the minimized request feed`) | PASS | Firestore rules emulator |
+| Exact location only after acceptance (`exact request location is private until its offer is accepted`) | PASS | Firestore rules emulator |
+| Firestore and Storage rules suite (16 tests) | PASS | Local Firestore and Storage emulators only; Storage was not enabled or deployed |
+| Emulator: two mechanics accept concurrently | PASS | Firebase Firestore emulator |
+| Emulator: cancellation races offer submission | PASS | Firebase Firestore emulator |
+| Customer/mechanic app integration suite | NOT TESTED locally; CI job configured | Hosted Android emulator job, first run pending |
+| Release app can connect to test emulators | PASS: no production emulator wiring; test harness rejects release mode | Source/config review |
+| Real-phone OTP login | NOT TESTED | Real Android phone |
+| Real-phone location allowed | NOT TESTED | Real Android phone |
+| Real-phone location denied | NOT TESTED | Real Android phone |
+| Real-phone GPS off | NOT TESTED | Real Android phone |
+| Real-phone request submit/status | NOT TESTED | Real Android phone |
+| Real-phone no-internet retry | NOT TESTED | Real Android phone |
+| Real-phone repeated taps/no duplicate | NOT TESTED | Real Android phone |
+| Real-phone customer cancellation | NOT TESTED | Real Android phone |
+| Real-phone mechanic online and request feed | NOT TESTED | Real Android phone |
+| Real-phone mechanic location permission and distance sorting | NOT TESTED | Real Android phone |
+| Real-phone offer submission and customer visibility | NOT TESTED | Real Android phone |
+| Real-phone offer acceptance and exact-location access | NOT TESTED | Real Android phone |
+| Real-phone optional photo/failure behavior | NOT TESTED | Real Android phone |
+
+### Demo-only screens
+
+- **Contact:** the post-acceptance mechanic phone number is a hard-coded demo
+  value. A real flow needs a verified mechanic contact field, user consent,
+  access limited to the accepted job, and appropriate abuse/privacy controls.
+- **Tracking:** the displayed tracking location and job progression are local
+  demo state. A real flow needs authorized mechanic location updates, a
+  live transport/store, freshness and permission handling, and rules that let
+  only the customer and assigned mechanic read that job's updates.
+- **Chat:** messages are kept in local in-memory demo state. A real flow needs
+  per-job Firestore messages, participant-only read/write rules, validation,
+  retention/moderation decisions, and optionally push notifications.
+
+These are not being implemented in this testing pass.
+
 ## Step 6
 
 The app now includes:
@@ -114,9 +160,9 @@ The app now includes:
 - Starter [Firestore rules](./firestore.rules)
 - Starter [Storage rules](./storage.rules)
 
-The Standard Firestore database is created in `asia-south1` (Mumbai). Step 4
-Firestore rules are local and have not been deployed. The Storage bucket is not
-provisioned, and Storage has not been enabled.
+The Standard Firestore database is in `asia-south1` (Mumbai). Firestore rules
+were deployed after explicit approval. The Storage bucket is not provisioned,
+and Storage has not been enabled.
 
 ## Step 9
 
@@ -156,6 +202,30 @@ widget test does not prove real-phone behavior.
 
 Real-phone results and outstanding launch checks are tracked in
 [docs/STATUS.md](./docs/STATUS.md).
+
+## Local Android integration tests
+
+The customer/mechanic integration tests use only the Auth and Firestore
+emulators under the demo project ID `demo-highway-help`. They do not connect to
+the production Firebase project. From an Android emulator with the app's
+development prerequisites installed, run:
+
+```bash
+firebase emulators:exec --project demo-highway-help --only auth,firestore \
+  "flutter test --dart-define=FIREBASE_EMULATOR_HOST=10.0.2.2 -d YOUR_ANDROID_DEVICE_ID integration_test/customer_mechanic_flows_test.dart"
+```
+
+The test harness throws if run in release mode. Emulator connections exist only
+in `integration_test/`; production app startup remains unchanged.
+
+## Continuous integration
+
+The [GitHub Actions workflow](./.github/workflows/ci.yml) runs `flutter analyze`,
+`flutter test`, and the rules emulator suite on every push and pull request. It
+also runs the app integration suite in a hosted Android emulator against only
+the Auth and Firestore emulators. The rules job starts a local Storage emulator
+only because the existing rules tests cover Storage rules; it does not enable
+or deploy Firebase Storage.
 
 ## Run
 

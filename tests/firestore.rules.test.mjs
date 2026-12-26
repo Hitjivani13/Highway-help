@@ -14,6 +14,7 @@ import {
   getDocs,
   getDoc,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -352,6 +353,14 @@ test("only approved online mechanics can list the minimized request feed", async
     "status",
     "vehicleType",
   ]);
+  assert.equal(
+    feedData.location.latitude * 100,
+    Math.trunc(feedData.location.latitude * 100),
+  );
+  assert.equal(
+    feedData.location.longitude * 100,
+    Math.trunc(feedData.location.longitude * 100),
+  );
   assert.notEqual(feedData.location.latitude, 22.3039);
   assert.notEqual(feedData.location.longitude, 70.8022);
   assert.ok(Math.abs(feedData.location.latitude - 22.3039) <= 0.006);
@@ -370,6 +379,27 @@ test("only approved online mechanics can list the minimized request feed", async
   );
 });
 
+test("mechanics cannot set their own approval flag", async () => {
+  await createMechanicProfile("approved-mechanic", { online: false });
+  await createMechanicProfile("pending-mechanic", {
+    approvalStatus: "pending",
+    online: false,
+  });
+
+  const approved = environment.authenticatedContext("approved-mechanic");
+  const pending = environment.authenticatedContext("pending-mechanic");
+  await assertFails(
+    updateDoc(doc(pending.firestore(), "mechanics", "pending-mechanic"), {
+      approvalStatus: "approved",
+    }),
+  );
+  await assertFails(
+    updateDoc(doc(approved.firestore(), "mechanics", "approved-mechanic"), {
+      approvalStatus: "pending",
+    }),
+  );
+});
+
 test("only approved mechanics can change their own online flag", async () => {
   await createMechanicProfile("approved-mechanic", { online: false });
   await createMechanicProfile("pending-mechanic", {
@@ -383,21 +413,6 @@ test("only approved mechanics can change their own online flag", async () => {
     updateDoc(doc(approved.firestore(), "mechanics", "approved-mechanic"), {
       online: true,
       updatedAt: serverTimestamp(),
-    }),
-  );
-  await assertFails(
-    updateDoc(
-      doc(approved.firestore(), "mechanics", "approved-mechanic"),
-      {
-        online: true,
-        approvalStatus: "pending",
-        updatedAt: serverTimestamp(),
-      },
-    ),
-  );
-  await assertFails(
-    updateDoc(doc(pending.firestore(), "mechanics", "pending-mechanic"), {
-      approvalStatus: "approved",
     }),
   );
   await assertFails(
@@ -589,6 +604,146 @@ test("exact request location is private until its offer is accepted", async () =
       status: "working",
       updatedAt: serverTimestamp(),
     }),
+  );
+});
+
+test("simultaneous acceptance of two offers assigns the job to only one mechanic", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const firestore = context.firestore();
+    await createRequest(context, "race-request", requestData("customer-a"));
+    await setDoc(
+      doc(firestore, "requests", "race-request", "offers", "mechanic-a"),
+      offerData("mechanic-a"),
+    );
+    await setDoc(
+      doc(firestore, "requests", "race-request", "offers", "mechanic-b"),
+      offerData("mechanic-b"),
+    );
+  });
+  await createMechanicProfile("mechanic-a");
+  await createMechanicProfile("mechanic-b");
+
+  const owner = environment.authenticatedContext("customer-a");
+  const firestore = owner.firestore();
+  const request = doc(firestore, "requests", "race-request");
+  const feed = doc(firestore, "mechanic_requests", "race-request");
+  let arrived = 0;
+  let release;
+  const bothRead = new Promise((resolve) => {
+    release = resolve;
+  });
+  const rendezvous = async () => {
+    arrived += 1;
+    if (arrived === 2) release();
+    await bothRead;
+  };
+  const accept = (mechanicId) =>
+    runTransaction(firestore, async (transaction) => {
+      const requestSnapshot = await transaction.get(request);
+      const offerSnapshot = await transaction.get(
+        doc(firestore, "requests", "race-request", "offers", mechanicId),
+      );
+      await transaction.get(feed);
+      await rendezvous();
+      assert.equal(requestSnapshot.data().status, "requested");
+      assert.equal(offerSnapshot.data().mechanicId, mechanicId);
+      transaction.update(request, {
+        status: "accepted",
+        acceptedMechanicId: mechanicId,
+        acceptedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      transaction.update(feed, { status: "accepted" });
+    });
+
+  const results = await Promise.allSettled([
+    accept("mechanic-a"),
+    accept("mechanic-b"),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  const accepted = (await getDoc(request)).data();
+  assert.equal(accepted.status, "accepted");
+  assert.ok(["mechanic-a", "mechanic-b"].includes(accepted.acceptedMechanicId));
+});
+
+test("cancellation racing an offer leaves the request cancelled and blocks later offers", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await createRequest(
+      context,
+      "cancel-race",
+      requestData("customer-a"),
+    );
+  });
+  await createMechanicProfile("mechanic-a");
+  await createMechanicProfile("mechanic-b");
+
+  const owner = environment.authenticatedContext("customer-a");
+  const mechanic = environment.authenticatedContext("mechanic-a");
+  const firestore = owner.firestore();
+  const request = doc(firestore, "requests", "cancel-race");
+  const feed = doc(firestore, "mechanic_requests", "cancel-race");
+  const mechanicFirestore = mechanic.firestore();
+  const profile = doc(mechanicFirestore, "mechanics", "mechanic-a");
+  const user = doc(mechanicFirestore, "users", "mechanic-a");
+  const offer = doc(
+    mechanicFirestore,
+    "requests",
+    "cancel-race",
+    "offers",
+    "mechanic-a",
+  );
+  let arrived = 0;
+  let release;
+  const bothRead = new Promise((resolve) => {
+    release = resolve;
+  });
+  const rendezvous = async () => {
+    arrived += 1;
+    if (arrived === 2) release();
+    await bothRead;
+  };
+
+  const cancel = runTransaction(firestore, async (transaction) => {
+    const requestSnapshot = await transaction.get(request);
+    await transaction.get(feed);
+    await rendezvous();
+    assert.equal(requestSnapshot.data().status, "requested");
+    transaction.update(request, {
+      status: "cancelled",
+      cancelledAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    transaction.update(feed, { status: "cancelled" });
+  });
+  const sendOffer = runTransaction(mechanicFirestore, async (transaction) => {
+    const profileSnapshot = await transaction.get(profile);
+    const userSnapshot = await transaction.get(user);
+    const offerSnapshot = await transaction.get(offer);
+    await rendezvous();
+    assert.equal(profileSnapshot.data().approvalStatus, "approved");
+    assert.equal(userSnapshot.data().role, "mechanic");
+    assert.equal(offerSnapshot.exists, false);
+    transaction.set(offer, offerData("mechanic-a"));
+  });
+
+  const results = await Promise.allSettled([cancel, sendOffer]);
+  assert.equal(results[0].status, "fulfilled");
+  const finalRequest = (await getDoc(request)).data();
+  assert.equal(finalRequest.status, "cancelled");
+  assert.equal((await getDoc(feed)).data().status, "cancelled");
+
+  await assertFails(
+    setDoc(
+      doc(
+        environment.authenticatedContext("mechanic-b").firestore(),
+        "requests",
+        "cancel-race",
+        "offers",
+        "mechanic-b",
+      ),
+      offerData("mechanic-b"),
+    ),
   );
 });
 

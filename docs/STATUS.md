@@ -46,6 +46,9 @@ enable Storage or deploy Storage rules. Do not deploy other services.
 
 ## Outstanding before launch
 
+- Customer/mechanic Firebase Auth + Firestore integration suite: NOT RUN on an
+  Android emulator or phone in this environment (Android SDK, AVD, and connected
+  device are unavailable).
 - OTP login: NOT tested on a real phone.
 - Location allowed: NOT tested on a real phone.
 - Location denied: NOT tested on a real phone.
