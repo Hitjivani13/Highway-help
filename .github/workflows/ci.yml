@@ -30,7 +30,7 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - run: npm ci
-      - run: npm install --global firebase-tools@16.0.1
+      - run: npm install --global firebase-tools@15.40.0
       # The existing rules suite also tests Storage rules. This starts only local emulators.
       - run: firebase emulators:exec --project demo-highway-help --only firestore,storage "npm test"
 
@@ -52,7 +52,7 @@ jobs:
           flutter-version: "3.50.4"
           cache: true
       - run: flutter pub get
-      - run: npm install --global firebase-tools@16.0.1
+      - run: npm install --global firebase-tools@15.40.0
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
