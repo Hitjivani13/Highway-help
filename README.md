@@ -67,8 +67,8 @@ The mechanic flow now includes:
 - Customer offer list for their own request
 
 The customer owner retains access to the exact location; the selected mechanic
-receives access only after offer acceptance. Current Firestore rules are local
-and have not been deployed. Firebase Storage remains off.
+receives access only after offer acceptance. Firestore rules have been deployed
+to `highway-help-f0865`. Firebase Storage remains off.
 
 ## Step 5
 

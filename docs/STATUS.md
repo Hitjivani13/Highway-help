@@ -26,10 +26,9 @@ Approved data boundary:
 - Offers are immutable and visible only to the creating mechanic and the owner
   of the associated request.
 
-Implemented locally. Firestore emulator tests cover these rules. The current
-local Firestore rules include the accepted-mechanic access needed for Step 5
-and have NOT been deployed; a new approval is needed before deploying that
-follow-on ruleset. Firebase Storage remains off and its rules are not deployed.
+Implemented and deployed to `highway-help-f0865` after explicit user approval.
+Firestore emulator tests cover these rules. Firebase Storage remains off and
+its rules are not deployed.
 
 ## Step 5 plan
 
@@ -42,9 +41,8 @@ follow-on ruleset. Firebase Storage remains off and its rules are not deployed.
 4. Cover the security and acceptance behavior with emulator and Flutter tests,
    run all required checks, and commit once.
 
-The Step 5 Firestore rules have not been deployed; get fresh approval before
-deploying this follow-on ruleset. Do not enable Storage or deploy Storage rules.
-Do not deploy other services.
+The Step 5 Firestore rules were deployed after explicit user approval. Do not
+enable Storage or deploy Storage rules. Do not deploy other services.
 
 ## Outstanding before launch
 
