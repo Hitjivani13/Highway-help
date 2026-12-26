@@ -489,22 +489,48 @@ void main() {
   testWidgets('mechanic start code controls work status', (
     WidgetTester tester,
   ) async {
-    DemoRepository.jobStatus.value = JobStatus.accepted;
-    await tester.pumpWidget(
-      const MaterialApp(home: MechanicJobScreen(mechanicName: 'Rahul Patel')),
+    final marketplace = FakeMechanicMarketplaceRepository(
+      availability: const MechanicAvailability(
+        approvalStatus: 'approved',
+        isOnline: false,
+      ),
+      requests: const [],
     );
+    final request = JobRequest(
+      id: 'accepted-job',
+      problem: 'Puncture',
+      vehicleType: VehicleType.car,
+      locationLabel: 'Test location',
+      latitude: 22.3039,
+      longitude: 70.8022,
+      status: JobStatus.accepted,
+      acceptedMechanicId: 'test-mechanic',
+    );
+    marketplace.acceptedRequests.add(request);
+    await tester.pumpWidget(
+      MaterialApp(home: MechanicHomeScreen(repository: marketplace)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Puncture • Car'));
+    await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField), '0000');
     await tester.tap(find.text('Arrived'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Incorrect start code'), findsOneWidget);
 
-    await tester.enterText(find.byType(TextField), DemoRepository.startCode);
+    await tester.enterText(find.byType(TextField), '2468');
     await tester.tap(find.text('Arrived'));
-    await tester.pump();
+    await tester.pumpAndSettle();
 
-    expect(DemoRepository.jobStatus.value, JobStatus.arrived);
+    expect(marketplace.advancedStatus, JobStatus.arrived);
     expect(find.text('Start work'), findsOneWidget);
+    await tester.tap(find.text('Start work'));
+    await tester.pumpAndSettle();
+    expect(marketplace.advancedStatus, JobStatus.working);
+    await tester.tap(find.text('Mark work completed (ask customer for extra)'));
+    await tester.pumpAndSettle();
+    expect(marketplace.advancedStatus, JobStatus.completed);
   });
 
   testWidgets('cash payment marks the demo job paid', (
@@ -739,6 +765,7 @@ class FakeRequestRepository implements RequestRepository {
         acceptedMechanicId: mechanicId,
       );
     }
+
     return JobRequest(
       id: requestId,
       problem: 'Puncture',
@@ -750,6 +777,13 @@ class FakeRequestRepository implements RequestRepository {
       acceptedMechanicId: mechanicId,
     );
   }
+
+  @override
+  Future<void> submitRating({
+    required String requestId,
+    required int stars,
+    required String comment,
+  }) async {}
 }
 
 class FakeMechanicMarketplaceRepository
@@ -765,6 +799,7 @@ class FakeMechanicMarketplaceRepository
   final _availabilityChanges =
       StreamController<MechanicAvailability?>.broadcast(sync: true);
   final offers = <String, MechanicOffer>{};
+  JobStatus? advancedStatus;
 
   @override
   String get currentUserId => 'test-mechanic';
@@ -791,6 +826,18 @@ class FakeMechanicMarketplaceRepository
   @override
   Stream<List<JobRequest>> watchAcceptedRequests() =>
       Stream.value(acceptedRequests);
+
+  @override
+  Future<void> advanceRequestStatus({
+    required String requestId,
+    required JobStatus status,
+    String? startCode,
+  }) async {
+    if (status == JobStatus.arrived && startCode != '2468') {
+      throw const MechanicMarketplaceException('Incorrect start code');
+    }
+    advancedStatus = status;
+  }
 
   @override
   Future<MechanicOffer> sendOffer({

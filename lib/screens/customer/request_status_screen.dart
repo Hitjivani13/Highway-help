@@ -106,6 +106,12 @@ class _RequestStatusScreenState extends State<RequestStatusScreen> {
                       Text('Vehicle: ${request.vehicleType.label}'),
                       Text('Status: ${request.statusLabel}'),
                       Text('Location: ${request.locationLabel}'),
+                      if (request.startCode != null &&
+                          request.status != JobStatus.cancelled)
+                        Text(
+                          'Start code: ${request.startCode}. '
+                          'Share it with the mechanic when they arrive.',
+                        ),
                       if (request.note?.isNotEmpty == true)
                         Text('Details: ${request.note}'),
                       if (request.photoPath != null)

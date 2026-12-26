@@ -1,9 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'package:highway_help/models/mechanic_offer.dart';
-import 'package:highway_help/services/demo_repository.dart';
 import 'package:highway_help/screens/customer/tracking_screen.dart';
-import 'package:highway_help/models/job_request.dart';
 import 'package:highway_help/services/request_repository.dart';
 
 class OffersScreen extends StatefulWidget {
@@ -41,15 +39,20 @@ class _OffersScreenState extends State<OffersScreen> {
       _acceptError = null;
     });
     try {
-      await widget.repository.acceptOffer(
+      final request = await widget.repository.acceptOffer(
         requestId: widget.requestId,
         mechanicId: offer.mechanicId,
       );
       if (!mounted) return;
-      DemoRepository.acceptOffer(offer);
-      DemoRepository.jobStatus.value = JobStatus.accepted;
       Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => TrackingScreen(offer: offer)),
+        MaterialPageRoute<void>(
+          builder: (_) => TrackingScreen(
+            offer: offer,
+            requestId: request.id,
+            startCode: request.startCode,
+            repository: widget.repository,
+          ),
+        ),
       );
     } on RequestRepositoryException catch (error) {
       if (mounted) setState(() => _acceptError = error.message);

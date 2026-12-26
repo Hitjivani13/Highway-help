@@ -32,6 +32,11 @@ abstract interface class MechanicMarketplaceRepository {
   Future<void> setOnline(bool isOnline);
   Stream<List<MechanicRequest>> watchAvailableRequests();
   Stream<List<JobRequest>> watchAcceptedRequests();
+  Future<void> advanceRequestStatus({
+    required String requestId,
+    required JobStatus status,
+    String? startCode,
+  });
   Future<MechanicOffer> sendOffer({
     required String requestId,
     required int visitCharge,
@@ -130,6 +135,62 @@ class FirebaseMechanicMarketplaceRepository
               .map((doc) => JobRequest.fromFirestore(doc.id, doc.data()))
               .toList(),
         );
+  }
+
+  @override
+  Future<void> advanceRequestStatus({
+    required String requestId,
+    required JobStatus status,
+    String? startCode,
+  }) async {
+    final mechanicId = _requireUserId();
+    final request = _firestore.collection('requests').doc(requestId);
+    final arrivalAttempt = request
+        .collection('start_code_attempts')
+        .doc('arrival');
+    final isArrival = status == JobStatus.arrived;
+    if (isArrival && (startCode == null || !RegExp(r'^\d{4}$').hasMatch(startCode))) {
+      throw const MechanicMarketplaceException(
+        "Enter the customer's 4-digit start code.",
+      );
+    }
+    if (!isArrival && startCode != null) {
+      throw const MechanicMarketplaceException(
+        'A start code is only needed to confirm arrival.',
+      );
+    }
+
+    try {
+      await _firestore.runTransaction<void>((transaction) async {
+        final snapshot = await transaction.get(request);
+        final data = snapshot.data();
+        final currentStatus = data?['status'];
+        final allowedTransition =
+            (currentStatus == JobStatus.accepted.name &&
+                status == JobStatus.arrived) ||
+            (currentStatus == JobStatus.arrived.name &&
+                status == JobStatus.working) ||
+            (currentStatus == JobStatus.working.name &&
+                status == JobStatus.completed);
+        if (!snapshot.exists ||
+            data?['acceptedMechanicId'] != mechanicId ||
+            !allowedTransition) {
+          throw const MechanicMarketplaceException(
+            'This job can no longer be advanced by this mechanic.',
+          );
+        }
+
+        if (isArrival) {
+          transaction.set(arrivalAttempt, {'code': startCode!});
+        }
+        transaction.update(request, <String, Object>{
+          'status': status.name,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      });
+    } on FirebaseException catch (error) {
+      throw MechanicMarketplaceException(_messageFor(error));
+    }
   }
 
   @override

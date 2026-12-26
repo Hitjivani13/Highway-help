@@ -137,7 +137,13 @@ service cloud.firestore {
           ).data.createdAt == request.time
           && getAfter(
             /databases/$(database)/documents/mechanic_requests/$(requestId)
-          ).data.status == 'requested';
+          ).data.status == 'requested'
+          && existsAfter(
+            /databases/$(database)/documents/requests/$(requestId)/private/start_code
+          )
+          && getAfter(
+            /databases/$(database)/documents/requests/$(requestId)/private/start_code
+          ).data.code.matches('^[0-9]{4}$');
       }
 
       function canCancel() {
@@ -191,6 +197,31 @@ service cloud.firestore {
           ).data.status == 'accepted';
       }
 
+      function canAdvanceStatus() {
+        return isAcceptedMechanic(resource.data)
+          && request.resource.data.customerId == resource.data.customerId
+          && request.resource.data.acceptedMechanicId
+            == resource.data.acceptedMechanicId
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && ((resource.data.status == 'accepted'
+              && request.resource.data.status == 'arrived'
+              && existsAfter(
+                /databases/$(database)/documents/requests/$(requestId)/start_code_attempts/arrival
+              )
+              && getAfter(
+                /databases/$(database)/documents/requests/$(requestId)/start_code_attempts/arrival
+              ).data.code
+                == get(
+                  /databases/$(database)/documents/requests/$(requestId)/private/start_code
+                ).data.code)
+            || (resource.data.status == 'arrived'
+              && request.resource.data.status == 'working')
+            || (resource.data.status == 'working'
+              && request.resource.data.status == 'completed'));
+      }
+
       allow get: if isAdmin()
         || !exists(/databases/$(database)/documents/requests/$(requestId))
         || isOwner()
@@ -200,8 +231,86 @@ service cloud.firestore {
       allow update: if isAdmin()
         || canCancel()
         || canAttachPrivatePhoto()
-        || canAcceptOffer();
+        || canAcceptOffer()
+        || canAdvanceStatus();
       allow delete: if false;
+
+      match /private/{secretId} {
+        allow get: if secretId == 'start_code'
+          && signedIn()
+          && get(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.customerId == request.auth.uid;
+        allow list: if false;
+        allow create: if secretId == 'start_code'
+          && signedIn()
+          && request.auth.uid
+            == getAfter(
+              /databases/$(database)/documents/requests/$(requestId)
+            ).data.customerId
+          && getAfter(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.status in ['requested', 'accepted']
+          && request.resource.data.keys().hasOnly(['code'])
+          && request.resource.data.code is string
+          && request.resource.data.code.matches('^[0-9]{4}$');
+        allow update, delete: if false;
+      }
+
+      match /start_code_attempts/{attemptId} {
+        allow create: if attemptId == 'arrival'
+          && signedIn()
+          && request.auth.uid
+            == get(
+              /databases/$(database)/documents/requests/$(requestId)
+            ).data.acceptedMechanicId
+          && get(
+            /databases/$(database)/documents/requests/$(requestId)
+          ).data.status == 'accepted'
+          && isAcceptedMechanic(
+            get(
+              /databases/$(database)/documents/requests/$(requestId)
+            ).data
+          )
+          && request.resource.data.keys().hasOnly(['code'])
+          && request.resource.data.code is string
+          && request.resource.data.code.matches('^[0-9]{4}$')
+          && request.resource.data.code
+            == get(
+              /databases/$(database)/documents/requests/$(requestId)/private/start_code
+            ).data.code;
+        allow read, update, delete: if false;
+      }
+
+      match /ratings/{customerId} {
+        function parentRequest() {
+          return get(
+            /databases/$(database)/documents/requests/$(requestId)
+          );
+        }
+
+        allow read: if signedIn()
+          && (parentRequest().data.customerId == request.auth.uid
+            || (parentRequest().data.acceptedMechanicId == request.auth.uid
+              && isAcceptedMechanic(parentRequest().data)));
+        allow create: if signedIn()
+          && customerId == request.auth.uid
+          && parentRequest().data.customerId == request.auth.uid
+          && parentRequest().data.status in ['completed', 'paid']
+          && request.resource.data.keys().hasOnly([
+            'customerId', 'mechanicId', 'stars', 'comment', 'createdAt'
+          ])
+          && request.resource.data.customerId == request.auth.uid
+          && request.resource.data.mechanicId
+            == parentRequest().data.acceptedMechanicId
+          && request.resource.data.stars is int
+          && request.resource.data.stars >= 1
+          && request.resource.data.stars <= 5
+          && request.resource.data.comment is string
+          && request.resource.data.comment.size() <= 500
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
     }
 
     match /mechanic_requests/{requestId} {

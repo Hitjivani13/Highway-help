@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -34,6 +36,11 @@ abstract interface class RequestRepository {
   Future<JobRequest> acceptOffer({
     required String requestId,
     required String mechanicId,
+  });
+  Future<void> submitRating({
+    required String requestId,
+    required int stars,
+    required String comment,
   });
 }
 
@@ -77,7 +84,8 @@ class FirebaseRequestRepository implements RequestRepository {
   @override
   Stream<JobRequest?> watchRequest(String requestId) {
     final userId = _requireUserId();
-    return _requests.doc(requestId).snapshots().map((snapshot) {
+    final request = _requests.doc(requestId);
+    return request.snapshots().asyncMap((snapshot) async {
       if (!snapshot.exists) return null;
       final data = snapshot.data()!;
       if (data['customerId'] != userId &&
@@ -92,7 +100,18 @@ class FirebaseRequestRepository implements RequestRepository {
           'You do not have access to this request.',
         );
       }
-      return JobRequest.fromFirestore(snapshot.id, data);
+      String? startCode;
+      if (data['customerId'] == userId) {
+        final privateCode = await request
+            .collection('private')
+            .doc('start_code')
+            .get();
+        startCode = privateCode.data()?['code'] as String?;
+      }
+      return JobRequest.fromFirestore(
+        snapshot.id,
+        data,
+      ).withStartCode(startCode);
     });
   }
 
@@ -138,9 +157,14 @@ class FirebaseRequestRepository implements RequestRepository {
     final feedReference = _firestore
         .collection('mechanic_requests')
         .doc(requestId);
+    final startCodeReference = reference
+        .collection('private')
+        .doc('start_code');
+    final generatedStartCode = _generateStartCode();
     try {
       return await _firestore.runTransaction<JobRequest>((transaction) async {
         final snapshot = await transaction.get(reference);
+        final startCodeSnapshot = await transaction.get(startCodeReference);
         if (snapshot.exists) {
           final data = snapshot.data()!;
           final sameRequest =
@@ -159,7 +183,14 @@ class FirebaseRequestRepository implements RequestRepository {
           if (data['status'] == JobStatus.requested.name) {
             transaction.set(feedReference, _mechanicRequestData(data));
           }
-          return JobRequest.fromFirestore(snapshot.id, data);
+          final startCode = startCodeSnapshot.data()?['code'] as String?;
+          if (startCode == null && data['status'] == JobStatus.requested.name) {
+            transaction.set(startCodeReference, {'code': generatedStartCode});
+          }
+          return JobRequest.fromFirestore(
+            snapshot.id,
+            data,
+          ).withStartCode(startCode ?? generatedStartCode);
         }
 
         final data = <String, Object>{
@@ -174,6 +205,7 @@ class FirebaseRequestRepository implements RequestRepository {
           'updatedAt': FieldValue.serverTimestamp(),
         };
         transaction.set(reference, data);
+        transaction.set(startCodeReference, {'code': generatedStartCode});
         final coarseLocation = MechanicRequest.coarseLocation(
           latitude,
           longitude,
@@ -196,6 +228,7 @@ class FirebaseRequestRepository implements RequestRepository {
           note: note,
           status: JobStatus.requested,
           createdAt: DateTime.now(),
+          startCode: generatedStartCode,
         );
       });
     } on FirebaseException catch (error) {
@@ -279,11 +312,14 @@ class FirebaseRequestRepository implements RequestRepository {
     final request = _requests.doc(requestId);
     final feed = _firestore.collection('mechanic_requests').doc(requestId);
     final offer = request.collection('offers').doc(mechanicId);
+    final startCodeReference = request.collection('private').doc('start_code');
+    final generatedStartCode = _generateStartCode();
     try {
       return await _firestore.runTransaction<JobRequest>((transaction) async {
         final requestSnapshot = await transaction.get(request);
         final offerSnapshot = await transaction.get(offer);
         final feedSnapshot = await transaction.get(feed);
+        final startCodeSnapshot = await transaction.get(startCodeReference);
         final data = requestSnapshot.data();
         if (!requestSnapshot.exists || data?['customerId'] != userId) {
           throw const RequestRepositoryException(
@@ -298,7 +334,14 @@ class FirebaseRequestRepository implements RequestRepository {
         }
         if (data?['status'] == JobStatus.accepted.name &&
             data?['acceptedMechanicId'] == mechanicId) {
-          return JobRequest.fromFirestore(requestSnapshot.id, data!);
+          final savedCode = startCodeSnapshot.data()?['code'] as String?;
+          if (savedCode == null) {
+            transaction.set(startCodeReference, {'code': generatedStartCode});
+          }
+          return JobRequest.fromFirestore(
+            requestSnapshot.id,
+            data!,
+          ).withStartCode(savedCode ?? generatedStartCode);
         }
         if (data?['status'] != JobStatus.requested.name ||
             !feedSnapshot.exists) {
@@ -316,6 +359,10 @@ class FirebaseRequestRepository implements RequestRepository {
         transaction.update(feed, <String, Object>{
           'status': JobStatus.accepted.name,
         });
+        final savedCode = startCodeSnapshot.data()?['code'] as String?;
+        if (savedCode == null) {
+          transaction.set(startCodeReference, {'code': generatedStartCode});
+        }
         return JobRequest(
           id: requestId,
           problem: data!['problem'] as String,
@@ -330,12 +377,70 @@ class FirebaseRequestRepository implements RequestRepository {
           photoPath: data['photoPath'] as String?,
           createdAt: (data['createdAt'] as Timestamp?)?.toDate(),
           acceptedMechanicId: mechanicId,
+          startCode: savedCode ?? generatedStartCode,
         );
       });
     } on FirebaseException catch (error) {
       throw RequestRepositoryException(_messageFor(error));
     }
   }
+
+  @override
+  Future<void> submitRating({
+    required String requestId,
+    required int stars,
+    required String comment,
+  }) async {
+    if (stars < 1 || stars > 5 || comment.length > 500) {
+      throw const RequestRepositoryException(
+        'Choose 1 to 5 stars and keep the comment under 500 characters.',
+      );
+    }
+
+    final userId = _requireUserId();
+    final request = _requests.doc(requestId);
+    final rating = request.collection('ratings').doc(userId);
+    try {
+      await _firestore.runTransaction<void>((transaction) async {
+        final requestSnapshot = await transaction.get(request);
+        final ratingSnapshot = await transaction.get(rating);
+        final data = requestSnapshot.data();
+        if (!requestSnapshot.exists ||
+            data?['customerId'] != userId ||
+            !{
+              JobStatus.completed.name,
+              JobStatus.paid.name,
+            }.contains(data?['status']) ||
+            data?['acceptedMechanicId'] is! String) {
+          throw const RequestRepositoryException(
+            'Only the customer can rate a completed roadside job.',
+          );
+        }
+        if (ratingSnapshot.exists) {
+          final existing = ratingSnapshot.data()!;
+          if (existing['stars'] == stars &&
+              existing['comment'] == comment.trim()) {
+            return;
+          }
+          throw const RequestRepositoryException(
+            'A rating has already been submitted for this job.',
+          );
+        }
+        transaction.set(rating, <String, Object>{
+          'customerId': userId,
+          'mechanicId': data!['acceptedMechanicId'] as String,
+          'stars': stars,
+          'comment': comment.trim(),
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      });
+    } on FirebaseException catch (error) {
+      throw RequestRepositoryException(_messageFor(error));
+    }
+  }
+
+  String _generateStartCode() =>
+      Random.secure().nextInt(10000).toString().padLeft(4, '0');
 
   Map<String, Object> _mechanicRequestData(Map<String, dynamic> request) =>
       <String, Object>{

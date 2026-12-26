@@ -44,22 +44,46 @@ its rules are not deployed.
 The Step 5 Firestore rules were deployed after explicit user approval. Do not
 enable Storage or deploy Storage rules. Do not deploy other services.
 
+## Step 6 plan and current verification
+
+1. Persist the mechanic's accepted-job progress through Firestore and permit
+   only the assigned, approved mechanic to advance the status in order.
+2. Keep the start code readable only by the customer; validate the mechanic's
+   arrival attempt in Firestore rules.
+3. Store customer ratings in a participant-private, immutable request
+   subcollection.
+4. Cover these additions with rules and app tests; leave payment, Storage, and
+   chat integrations unchanged.
+
+Implemented locally. `flutter analyze` passed, all 19 Flutter tests passed, and
+all 19 Firestore/Storage rules tests passed against local emulators. Added the
+Step 6 status, start-code, and rating path to the Android integration test, but
+could not run that suite: `flutter devices` found only Linux and no Android
+emulator or phone. The Step 6 Firestore rules have not been deployed. No
+Storage or billing changes were made.
+
 ## Outstanding before launch
 
 - Customer/mechanic Firebase Auth + Firestore integration suite: NOT RUN on an
-  Android emulator or phone in this environment (Android SDK, AVD, and connected
-  device are unavailable).
+  Android emulator or phone; no Android emulator or connected device is
+  available in this environment. The hosted GitHub Actions emulator job is
+  configured but has not run yet.
 - OTP login: NOT tested on a real phone.
 - Location allowed: NOT tested on a real phone.
 - Location denied: NOT tested on a real phone.
 - GPS off: NOT tested on a real phone.
-- Submit request: NOT tested on a real phone.
+- Submit request and customer-visible status: NOT tested on a real phone.
 - Retry after no internet: NOT tested on a real phone.
 - Repeated taps / no duplicate request: NOT tested on a real phone.
 - Request status display: NOT tested on a real phone.
 - Customer cancellation: NOT tested on a real phone.
 - Mechanic online/offline, live request visibility, and offer submission/customer
   visibility: NOT tested on a real phone.
+- Customer offer acceptance and exact-location access: NOT tested on a real
+  phone.
 - Distance sorting and mechanic location permission/denial: NOT tested on a
   real phone.
 - Photo selection and failure messaging: NOT tested on a real phone.
+- Mechanic start-code verification and accepted → arrived → working → completed
+  status progression: NOT tested on a real phone.
+- Customer rating submission: NOT tested on a real phone.

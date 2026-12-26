@@ -28,6 +28,7 @@ import {
 } from "firebase/storage";
 
 const projectId = "demo-highway-help";
+const startCode = "4821";
 let environment;
 
 const requestData = (customerId, overrides = {}) => ({
@@ -60,6 +61,10 @@ const createRequest = (context, id, data) => {
   batch.set(
     doc(firestore, "mechanic_requests", id),
     projectionData(data),
+  );
+  batch.set(
+    doc(firestore, "requests", id, "private", "start_code"),
+    { code: startCode },
   );
   return batch.commit();
 };
@@ -604,6 +609,222 @@ test("exact request location is private until its offer is accepted", async () =
       status: "working",
       updatedAt: serverTimestamp(),
     }),
+  );
+});
+
+test("only the customer can read the start code; only the assigned mechanic can verify it", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const firestore = context.firestore();
+    await createRequest(context, "request-a", requestData("customer-a"));
+    await setDoc(
+      doc(firestore, "requests", "request-a", "offers", "mechanic-a"),
+      offerData("mechanic-a"),
+    );
+    await updateDoc(doc(firestore, "requests", "request-a"), {
+      status: "accepted",
+      acceptedMechanicId: "mechanic-a",
+    });
+  });
+  await createMechanicProfile("mechanic-a");
+  await createMechanicProfile("mechanic-b");
+
+  const owner = environment.authenticatedContext("customer-a");
+  const mechanic = environment.authenticatedContext("mechanic-a");
+  const otherMechanic = environment.authenticatedContext("mechanic-b");
+  const secret = doc(
+    owner.firestore(),
+    "requests",
+    "request-a",
+    "private",
+    "start_code",
+  );
+  await assertSucceeds(getDoc(secret));
+  await assertFails(getDoc(doc(mechanic.firestore(), "requests", "request-a", "private", "start_code")));
+  await assertFails(
+    getDoc(
+      doc(
+        otherMechanic.firestore(),
+        "requests",
+        "request-a",
+        "private",
+        "start_code",
+      ),
+    ),
+  );
+  await assertFails(
+    updateDoc(secret, { code: "1111" }),
+  );
+});
+
+test("assigned mechanic must use the start code and advance job status in order", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const firestore = context.firestore();
+    await createRequest(context, "request-a", requestData("customer-a"));
+    await setDoc(
+      doc(firestore, "requests", "request-a", "offers", "mechanic-a"),
+      offerData("mechanic-a"),
+    );
+    await updateDoc(doc(firestore, "requests", "request-a"), {
+      status: "accepted",
+      acceptedMechanicId: "mechanic-a",
+    });
+  });
+  await createMechanicProfile("mechanic-a");
+  await createMechanicProfile("mechanic-b");
+
+  const owner = environment.authenticatedContext("customer-a");
+  const mechanic = environment.authenticatedContext("mechanic-a");
+  const otherMechanic = environment.authenticatedContext("mechanic-b");
+  const request = doc(mechanic.firestore(), "requests", "request-a");
+  const arrivalAttempt = doc(
+    mechanic.firestore(),
+    "requests",
+    "request-a",
+    "start_code_attempts",
+    "arrival",
+  );
+
+  const wrongCode = writeBatch(mechanic.firestore());
+  wrongCode.set(arrivalAttempt, { code: "9999" });
+  wrongCode.update(request, {
+    status: "arrived",
+    updatedAt: serverTimestamp(),
+  });
+  await assertFails(wrongCode.commit());
+  assert.equal((await getDoc(request)).data().status, "accepted");
+
+  const otherMechanicAttempt = writeBatch(otherMechanic.firestore());
+  otherMechanicAttempt.set(
+    doc(
+      otherMechanic.firestore(),
+      "requests",
+      "request-a",
+      "start_code_attempts",
+      "arrival",
+    ),
+    { code: startCode },
+  );
+  otherMechanicAttempt.update(
+    doc(otherMechanic.firestore(), "requests", "request-a"),
+    { status: "arrived", updatedAt: serverTimestamp() },
+  );
+  await assertFails(otherMechanicAttempt.commit());
+
+  const validArrival = writeBatch(mechanic.firestore());
+  validArrival.set(arrivalAttempt, { code: startCode });
+  validArrival.update(request, {
+    status: "arrived",
+    updatedAt: serverTimestamp(),
+  });
+  await assertSucceeds(validArrival.commit());
+  await assertFails(getDoc(arrivalAttempt));
+
+  await assertSucceeds(
+    updateDoc(request, {
+      status: "working",
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertSucceeds(
+    updateDoc(request, {
+      status: "completed",
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    updateDoc(request, {
+      status: "paid",
+      updatedAt: serverTimestamp(),
+    }),
+  );
+  await assertFails(
+    updateDoc(
+      doc(owner.firestore(), "requests", "request-a"),
+      { status: "working", updatedAt: serverTimestamp() },
+    ),
+  );
+});
+
+test("completed job ratings are owner-created, immutable, and participant-private", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const firestore = context.firestore();
+    await createRequest(context, "completed-job", requestData("customer-a"));
+    await updateDoc(doc(firestore, "requests", "completed-job"), {
+      status: "completed",
+      acceptedMechanicId: "mechanic-a",
+    });
+    await createRequest(context, "open-job", requestData("customer-a"));
+  });
+  await createMechanicProfile("mechanic-a");
+
+  const owner = environment.authenticatedContext("customer-a");
+  const mechanic = environment.authenticatedContext("mechanic-a");
+  const other = environment.authenticatedContext("customer-b");
+  const rating = doc(
+    owner.firestore(),
+    "requests",
+    "completed-job",
+    "ratings",
+    "customer-a",
+  );
+  const ratingData = {
+    customerId: "customer-a",
+    mechanicId: "mechanic-a",
+    stars: 5,
+    comment: "Arrived quickly.",
+    createdAt: serverTimestamp(),
+  };
+
+  await assertSucceeds(setDoc(rating, ratingData));
+  await assertSucceeds(getDoc(rating));
+  await assertSucceeds(
+    getDoc(
+      doc(
+        mechanic.firestore(),
+        "requests",
+        "completed-job",
+        "ratings",
+        "customer-a",
+      ),
+    ),
+  );
+  await assertFails(
+    getDoc(
+      doc(
+        other.firestore(),
+        "requests",
+        "completed-job",
+        "ratings",
+        "customer-a",
+      ),
+    ),
+  );
+  await assertFails(
+    updateDoc(rating, { stars: 1 }),
+  );
+  await assertFails(
+    setDoc(
+      doc(
+        other.firestore(),
+        "requests",
+        "completed-job",
+        "ratings",
+        "customer-a",
+      ),
+      ratingData,
+    ),
+  );
+  await assertFails(
+    setDoc(
+      doc(
+        owner.firestore(),
+        "requests",
+        "open-job",
+        "ratings",
+        "customer-a",
+      ),
+      ratingData,
+    ),
   );
 });
 

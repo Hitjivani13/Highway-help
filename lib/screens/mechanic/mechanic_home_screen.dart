@@ -8,7 +8,6 @@ import 'package:highway_help/services/demo_repository.dart';
 import 'package:highway_help/services/mechanic_marketplace_repository.dart';
 import 'package:highway_help/services/request_location_service.dart';
 import 'package:highway_help/models/job_request.dart';
-import 'package:highway_help/models/mechanic_offer.dart';
 import 'package:highway_help/models/mechanic_request.dart';
 
 class MechanicHomeScreen extends StatefulWidget {
@@ -176,6 +175,7 @@ class _MechanicHomeScreenState extends State<MechanicHomeScreen> {
               _AcceptedRequestList(
                 stream: _acceptedRequestsStream,
                 onRetry: () => setState(_reloadAcceptedRequests),
+                repository: _repository,
               ),
               const SizedBox(height: 12),
               Text(
@@ -199,33 +199,6 @@ class _MechanicHomeScreenState extends State<MechanicHomeScreen> {
                   mechanicLocation: _mechanicLocation!,
                   repository: _repository,
                 ),
-              ValueListenableBuilder<MechanicOffer?>(
-                valueListenable: DemoRepository.acceptedOffer,
-                builder: (context, acceptedOffer, _) {
-                  if (acceptedOffer == null) return const SizedBox.shrink();
-                  return Card(
-                    child: ListTile(
-                      leading: const CircleAvatar(
-                        child: Icon(Icons.assignment_turned_in_outlined),
-                      ),
-                      title: const Text('Accepted job'),
-                      subtitle: Text(
-                        'Puncture • ${DemoRepository.jobStatus.value.name}',
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => MechanicJobScreen(
-                              mechanicName: acceptedOffer.mechanicName,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  );
-                },
-              ),
             ],
           );
         },
@@ -235,10 +208,15 @@ class _MechanicHomeScreenState extends State<MechanicHomeScreen> {
 }
 
 class _AcceptedRequestList extends StatelessWidget {
-  const _AcceptedRequestList({required this.stream, required this.onRetry});
+  const _AcceptedRequestList({
+    required this.stream,
+    required this.onRetry,
+    required this.repository,
+  });
 
   final Stream<List<JobRequest>> stream;
   final VoidCallback onRetry;
+  final MechanicMarketplaceRepository repository;
 
   @override
   Widget build(BuildContext context) {
@@ -278,6 +256,17 @@ class _AcceptedRequestList extends StatelessWidget {
                   '${request.longitude.toStringAsFixed(5)}',
                 ),
                 isThreeLine: true,
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => MechanicJobScreen(
+                        request: request,
+                        repository: repository,
+                      ),
+                    ),
+                  );
+                },
               ),
             );
           }).toList(),
@@ -400,9 +389,14 @@ class _MarketplaceMessage extends StatelessWidget {
 }
 
 class MechanicJobScreen extends StatefulWidget {
-  const MechanicJobScreen({super.key, required this.mechanicName});
+  const MechanicJobScreen({
+    super.key,
+    required this.request,
+    required this.repository,
+  });
 
-  final String mechanicName;
+  final JobRequest request;
+  final MechanicMarketplaceRepository repository;
 
   @override
   State<MechanicJobScreen> createState() => _MechanicJobScreenState();
@@ -411,6 +405,14 @@ class MechanicJobScreen extends StatefulWidget {
 class _MechanicJobScreenState extends State<MechanicJobScreen> {
   final _codeController = TextEditingController();
   String? _error;
+  late JobStatus _status;
+  bool _updating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _status = widget.request.status;
+  }
 
   @override
   void dispose() {
@@ -418,120 +420,133 @@ class _MechanicJobScreenState extends State<MechanicJobScreen> {
     super.dispose();
   }
 
-  void _advance(JobStatus status) {
-    DemoRepository.jobStatus.value = status;
+  Future<void> _advance(JobStatus status, {String? startCode}) async {
+    if (_updating) return;
+    setState(() {
+      _updating = true;
+      _error = null;
+    });
+    try {
+      await widget.repository.advanceRequestStatus(
+        requestId: widget.request.id,
+        status: status,
+        startCode: startCode,
+      );
+      if (!mounted) return;
+      setState(() {
+        _status = status;
+        if (status == JobStatus.arrived) _codeController.clear();
+      });
+    } on MechanicMarketplaceException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _updating = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Job progress')),
-      body: ValueListenableBuilder<JobStatus>(
-        valueListenable: DemoRepository.jobStatus,
-        builder: (context, status, _) => ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${widget.request.problem} • '
+                    '${widget.request.vehicleType.label}',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text('Status: ${_status.name}'),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (_error != null) _MarketplaceMessage(message: _error!),
+          if (_updating)
+            const Center(child: Text('Waiting for server confirmation...')),
+          if (_status == JobStatus.accepted) ...[
+            const Text(
+              'Enter the customer\'s start code:',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _codeController,
+              keyboardType: TextInputType.number,
+              maxLength: 4,
+              decoration: const InputDecoration(
+                labelText: 'Start code',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            FilledButton(
+              onPressed: _updating
+                  ? null
+                  : () => _advance(
+                      JobStatus.arrived,
+                      startCode: _codeController.text.trim(),
+                    ),
+              child: const Text('Arrived'),
+            ),
+          ] else if (_status == JobStatus.arrived)
+            FilledButton(
+              onPressed: _updating ? null : () => _advance(JobStatus.working),
+              child: const Text('Start work'),
+            )
+          else if (_status == JobStatus.working)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Extra charge (₹)',
+                    hintText: '0',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (value) {
+                    DemoRepository.requestExtraCharge(int.tryParse(value) ?? 0);
+                  },
+                ),
+                const SizedBox(height: 12),
+                ValueListenableBuilder<bool>(
+                  valueListenable: DemoRepository.extraChargeApproved,
+                  builder: (context, approved, _) => FilledButton(
+                    onPressed: _updating
+                        ? null
+                        : () => _advance(JobStatus.completed),
+                    child: Text(
+                      approved
+                          ? 'Mark work completed'
+                          : 'Mark work completed (ask customer for extra)',
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Puncture',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text('Status: ${status.name}'),
-                  ],
+                child: Text(
+                  _status == JobStatus.completed
+                      ? 'Work completed. Waiting for customer rating.'
+                      : 'Job is paid and closed.',
                 ),
               ),
             ),
-            const SizedBox(height: 16),
-            if (status == JobStatus.accepted) ...[
-              const Text(
-                'Enter the customer\'s start code:',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _codeController,
-                keyboardType: TextInputType.number,
-                maxLength: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Start code',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              if (_error != null)
-                Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () {
-                  if (_codeController.text == DemoRepository.startCode) {
-                    setState(() => _error = null);
-                    _advance(JobStatus.arrived);
-                  } else {
-                    setState(() => _error = 'Incorrect start code');
-                  }
-                },
-                child: const Text('Arrived'),
-              ),
-            ] else if (status == JobStatus.arrived)
-              FilledButton(
-                onPressed: () => _advance(JobStatus.working),
-                child: const Text('Start work'),
-              )
-            else if (status == JobStatus.working)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Extra charge (₹)',
-                      hintText: '0',
-                      border: OutlineInputBorder(),
-                    ),
-                    onChanged: (value) {
-                      DemoRepository.requestExtraCharge(
-                        int.tryParse(value) ?? 0,
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  ValueListenableBuilder<bool>(
-                    valueListenable: DemoRepository.extraChargeApproved,
-                    builder: (context, approved, _) => FilledButton(
-                      onPressed: () => _advance(JobStatus.completed),
-                      child: Text(
-                        approved
-                            ? 'Mark work completed'
-                            : 'Mark work completed (ask customer for extra)',
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            else
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    status == JobStatus.completed
-                        ? 'Work completed. Waiting for customer rating.'
-                        : 'Job is paid and closed.',
-                  ),
-                ),
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }

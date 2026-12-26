@@ -172,6 +172,8 @@ void main() {
         locationLabel: '22.30391, 70.80221',
         note: 'Integration test request',
       );
+      final startCode = request.startCode;
+      expect(startCode, matches(RegExp(r'^\d{4}$')));
       await FirebaseAuth.instance.signOut();
 
       final mechanicAuth = CapturingPhoneAuthGateway();
@@ -285,6 +287,49 @@ void main() {
             .data()?['location'],
         isA<GeoPoint>(),
       );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MechanicHomeScreen(
+            user: mechanic,
+            locationProvider: ControlledLocationProvider(),
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.text('Puncture • Car'));
+      await tester.tap(find.text('Puncture • Car'));
+      await _pumpUntil(tester, find.text('Enter the customer\'s start code:'));
+      await tester.enterText(find.byType(TextField), startCode!);
+      await tester.tap(find.text('Arrived'));
+      await _pumpUntil(tester, find.text('Status: arrived'));
+      await tester.tap(find.text('Start work'));
+      await _pumpUntil(tester, find.text('Status: working'));
+      await tester.tap(
+        find.text('Mark work completed (ask customer for extra)'),
+      );
+      await _pumpUntil(tester, find.text('Status: completed'));
+
+      await FirebaseAuth.instance.signOut();
+      final ratingCustomerLogin = CapturingPhoneAuthGateway();
+      await _login(
+        tester,
+        role: 'customer',
+        phone: '9876500002',
+        gateway: ratingCustomerLogin,
+      );
+      await requests.submitRating(
+        requestId: request.id,
+        stars: 5,
+        comment: 'Arrived and completed the repair.',
+      );
+      final rating = await FirebaseFirestore.instance
+          .collection('requests')
+          .doc(request.id)
+          .collection('ratings')
+          .doc(customerId)
+          .get();
+      expect(rating.data()?['stars'], 5);
+      expect(rating.data()?['mechanicId'], mechanicId);
 
       await FirebaseAuth.instance.signOut();
       final otherMechanicLogin = CapturingPhoneAuthGateway();
@@ -490,4 +535,15 @@ class GatedRequestRepository implements RequestRepository {
     required String requestId,
     required String mechanicId,
   }) => _delegate.acceptOffer(requestId: requestId, mechanicId: mechanicId);
+
+  @override
+  Future<void> submitRating({
+    required String requestId,
+    required int stars,
+    required String comment,
+  }) => _delegate.submitRating(
+    requestId: requestId,
+    stars: stars,
+    comment: comment,
+  );
 }
